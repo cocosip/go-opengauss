@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -171,6 +172,34 @@ func TestExecuteMultiSearchPreservesOrderAndRestoresSettings(t *testing.T) {
 	}
 	if server.connections() != 1 {
 		t.Errorf("connections = %d, want one pinned session", server.connections())
+	}
+}
+
+// TestExecuteMultiSearchAcceptsLargeUint64ScanParameter pins the unsigned
+// integer rule for a session parameter: the text that reaches set_config is the
+// decimal form, not an error from database/sql's default converter.
+func TestExecuteMultiSearchAcceptsLargeUint64ScanParameter(t *testing.T) {
+	server := newFakeServer(t, func(s *fakeSession) {
+		s.completeStartup(nil)
+		s.expectCurrentSetting("hnsw_ef_search", "10")
+		s.expectSetConfig("hnsw_ef_search", "18446744073709551615")
+		s.expectVectorQuery([]string{"[1,0,0]", "2"}, "1")
+		s.expectSetConfig("hnsw_ef_search", "10")
+		s.expectType(proto.MsgTerminate)
+	})
+
+	db := openTestDB(t, testDSN(server, ""))
+	results, err := ExecuteMultiSearch(testContext(t), db, vectorQuery,
+		[][]any{{"[1,0,0]", 2}},
+		map[string]any{"hnsw_ef_search": uint64(math.MaxUint64)}, 1)
+	if err != nil {
+		t.Fatalf("ExecuteMultiSearch: %v", err)
+	}
+	if len(results) != 1 || results[0].Err != nil {
+		t.Fatalf("results = %+v, want one successful result", results)
+	}
+	if id := results[0].Rows[0]["id"]; id != int64(1) {
+		t.Errorf("result id = %v, want 1", id)
 	}
 }
 

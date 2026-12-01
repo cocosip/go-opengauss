@@ -235,11 +235,20 @@ func scanSettingValue(name string, value any) (string, error) {
 	if value == nil {
 		return "", fmt.Errorf("opengauss: scan parameter %q has no value", name)
 	}
-	converted, err := driver.DefaultParameterConverter.ConvertValue(value)
-	if err != nil {
-		return "", fmt.Errorf("opengauss: scan parameter %q: %w", name, err)
+	// The unsigned-integer rule of the parameter path applies here too, so a
+	// uint64 or uint above math.MaxInt64 becomes its decimal text instead of
+	// failing in database/sql's default converter.
+	arg := &driver.NamedValue{Ordinal: 1, Value: value}
+	if err := checkNamedValue(arg); err != nil {
+		// The checker leaves every type it does not handle to the default
+		// converter, which also unwraps a driver.Valuer.
+		converted, convErr := driver.DefaultParameterConverter.ConvertValue(value)
+		if convErr != nil {
+			return "", fmt.Errorf("opengauss: scan parameter %q: %w", name, convErr)
+		}
+		arg.Value = converted
 	}
-	text, err := encodeTextValue(converted)
+	text, err := encodeTextValue(arg.Value)
 	if err != nil {
 		return "", fmt.Errorf("opengauss: scan parameter %q: %w", name, err)
 	}
