@@ -25,6 +25,7 @@ const (
 	stageStartup        = "startup"
 	stageAuthentication = "authentication"
 	stageSessionState   = "target_session_attrs"
+	stageCapabilities   = "capabilities"
 )
 
 // errSSLNotSupported reports that the server answered the SSLRequest with "N".
@@ -100,6 +101,14 @@ type conn struct {
 	// server_version parameter.
 	version      ServerVersion
 	versionKnown bool
+
+	// discoveredTypes maps a type OID resolved by DetectVectorTypes to its SQL
+	// name, and vectorTypes caches that probe's answer for this session. The
+	// probe is off by default because it costs a round trip on servers whose
+	// OIDs the package already knows; vector_types=auto runs it at connect.
+	discoveredTypes  map[int32]string
+	vectorTypes      VectorTypes
+	vectorTypesKnown bool
 
 	// An open COPY stream owns the session until CopyDone: copying records
 	// that state, copyOwner is the statement that may extend the stream,
@@ -196,12 +205,20 @@ func connectTarget(ctx context.Context, cfg *Config, target Target) (*conn, sess
 		return nil, sessionState{}, err
 	}
 	if cfg.TargetSessionAttrs == "" || cfg.TargetSessionAttrs == TargetSessionAttrsAny {
+		if err := c.probeVectorTypesOnConnect(ctx); err != nil {
+			_ = c.Close()
+			return nil, sessionState{}, &stageError{stageCapabilities, err}
+		}
 		return c, sessionState{}, nil
 	}
 	state, err := c.detectSessionState(ctx)
 	if err != nil {
 		_ = c.Close()
 		return nil, sessionState{}, &stageError{stageSessionState, err}
+	}
+	if err := c.probeVectorTypesOnConnect(ctx); err != nil {
+		_ = c.Close()
+		return nil, sessionState{}, &stageError{stageCapabilities, err}
 	}
 	return c, state, nil
 }

@@ -5,8 +5,10 @@ A pure-Go [`database/sql`](https://pkg.go.dev/database/sql) driver for
 protocol (3.51) with no cgo, no external client libraries and no C compiler at
 build time.
 
-The module is pre-release: implementation and offline protocol tests are
-complete for the features below, but no live server has been recorded yet. See
+This is the first release (`v0.1.0`): implementation and offline protocol tests
+are complete for the features below. Live acceptance covers openGauss 7.0.0 in
+the A and B compatibility modes (2026-11-27 and 2026-12-01; see the tracker).
+5.x/6.x builds, HA and TLS remain open. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
 acceptance state and [docs/feature-matrix.md](docs/feature-matrix.md) for the
 per-version evidence.
@@ -80,6 +82,7 @@ Precedence is DSN > service file > environment > `.pgpass`, as in libpq.
 | `sslpassword` | Passphrase for an RFC 1423 encrypted `sslkey`. |
 | `connect_timeout` | Per-target connect and startup timeout in seconds. |
 | `target_session_attrs` | `any`, `read-write`, `read-only`, `primary`, `standby`, `prefer-standby`. |
+| `vector_types` | `off` (default) or `auto`; `auto` probes the vector family OIDs once per physical connection. |
 | `application_name`, `fallback_application_name` | Startup `application_name`. |
 | `options` | Startup `options` command-line string. |
 | `krbsrvname`, `krbspn` | GSSAPI service name (default `postgres`) and an explicit service principal. |
@@ -94,6 +97,14 @@ the passfile; a passfile entry supplies a password only when nothing else does.
 Parameters that the driver does not implement are rejected with an explicit
 error instead of being ignored. That includes `sslcert` material without its
 counterpart, `sslcrl`, `gssencmode` and unknown keys.
+
+`vector_types=auto` runs one `pg_catalog.pg_type` query after the session is
+ready and caches the result on that physical connection. A 5.x server, or a
+6.x/7.x server without a vector type, returns no rows; a failed probe leaves the
+type names unknown instead of blocking the connection. The default `off` keeps
+connecting free of the extra round trip; call `DetectVectorTypes` explicitly in
+that mode. A session taken with `db.Conn` keeps its cache; a replacement session
+starts unknown.
 
 Examples:
 
@@ -119,6 +130,23 @@ For a custom network path, use `NewConnectorWithDialer`; the dialer receives
 the target network (`tcp` or `unix`) and address for every connection attempt,
 including TLS fallbacks and later targets.
 
+## Server versions
+
+One binary targets openGauss 5.x, 6.x and 7.x. There is no version switch in the
+DSN: 5.0.0 and 6.0.0 both declare protocol 3.51 with the same authentication
+request codes, and the core path does not branch on the server version.
+Capabilities that differ are probed from the server:
+
+- the product release comes from `SELECT version()` (`DetectServerVersion`),
+  because `server_version` stays PostgreSQL-compatible (9.2.4 on 7.0);
+- the vector family OIDs come from `pg_catalog.pg_type` (`DetectVectorTypes`, or
+  `vector_types=auto` for a probe at connect time);
+- new SQL is passed through, and the server decides whether it can run it.
+
+Live evidence currently covers 7.0.0 in A and B compatibility modes. 5.x and 6.x
+runs still need their own endpoints; a 6.x dataVec build may use OIDs other than
+the 7.x kernel types, which the catalog probe handles.
+
 ## Features
 
 - Authentication: cleartext, MD5, SHA256 (stored as plain, md5 or sha256),
@@ -143,13 +171,16 @@ including TLS fallbacks and later targets.
   as the exact server text. `ColumnTypes` reports declared lengths, numeric
   precision/scale when the server sends a type modifier, and the type name for
   the known scalar types, the array types (named after their element, such as
-  `int4[]`) and the 7.x `vector`, `halfvec` and `sparsevec`; a
+  `int4[]`) and the 7.x `vector`, `halfvec` and `sparsevec`, or a probed 6.x
+  dataVec type of the same name; a
   user-defined type, a domain or an enum reports an empty name rather than a
   guess.
 - `CopyIn` streams text rows with `COPY ... FROM STDIN`, and
-  `CopyInWithOptions` streams CSV, with `HEADER`, `DELIMITER`, `QUOTE`,
-  `ESCAPE` and `NULL`; a hand-written `COPY ... FROM STDIN` statement is read
-  with the options it states. `COPY ... TO STDOUT` is read through
+  `CopyInWithOptions` streams CSV (with `HEADER`, `DELIMITER`, `QUOTE`,
+  `ESCAPE` and `NULL`) or binary; a hand-written `COPY ... FROM STDIN` statement
+  is read with the options it states. In binary format every field is supplied
+  as the raw binary value (`[]byte` or `string`), because the COPY protocol
+  carries no type OIDs. `COPY ... TO STDOUT` is read through
   `QueryContext` in text, CSV or binary, where a binary field is returned as the
   raw `[]byte` the server wrote. An `ENCODING` option is accepted when it names
   UTF-8 or SQL_ASCII and refused otherwise, `FORCE_QUOTE` is accepted on output,
@@ -158,6 +189,11 @@ including TLS fallbacks and later targets.
 - `DetectServerVersion` reads the `SELECT version()` banner once per session and
   reports the product release. openGauss keeps a PostgreSQL-compatible
   `server_version`, so the banner is the value that identifies the build.
+- `DetectVectorTypes` reads the `vector`, `halfvec` and `sparsevec` OIDs from
+  `pg_catalog.pg_type` and caches their names on the physical session, so
+  `ColumnTypeDatabaseTypeName` reports a 6.x dataVec type whose OIDs differ from
+  the 7.x kernel types. `vector_types=auto` runs the same probe once at connect
+  time; `off` (the default) leaves it to an explicit call.
 - `NewListener` keeps a dedicated LISTEN/NOTIFY session and reconnects with
   backoff. Because openGauss delivers a published notification with the next
   statement's response instead of waking an idle client, an idle listening
@@ -167,16 +203,19 @@ including TLS fallbacks and later targets.
 
 ## Limits
 
-- No live server acceptance has been recorded; every feature row in the
-  tracker is still open for live evidence.
-- TLS work and live TLS evidence are deferred (owner's decision, 2026-11-26).
-  The six `sslmode` values, client certificates and verification work offline;
-  none has run against a real certificate yet. See the
+- Only one live server build (7.0.0) has been recorded, in A and B modes; 5.x,
+  6.x and the remaining compatibility modes still need live evidence.
+- TLS work and live TLS evidence are deferred (owner's decision, 2026-11-26),
+  and the next test environment does not include TLS. The six `sslmode` values,
+  client certificates and verification work offline; none has run against a real
+  certificate yet. See the
   [deferred scope](docs/development-progress.md#deferred-scope).
-- Binary result format and binary `COPY` are not implemented; use the text
-  representation.
+- Binary result format is not implemented; results are requested as text. Binary
+  `COPY` is supported in both directions with raw field values.
 - A vector is bound and read as text, which the official guide also does; a
-  typed vector codec and the 6.x dataVec type names are not implemented.
+  typed vector codec is not implemented. The OIDs of the vector family are
+  resolved by `DetectVectorTypes` (or `vector_types=auto`), including a 6.x
+  dataVec build.
 - GSSAPI needs a provider registered with `RegisterGSSProvider`; the module
   ships no Kerberos implementation. Windows integrated logon (SSPI) and Lite
   SHA256_RFC are not implemented.
@@ -194,7 +233,10 @@ golangci-lint run ./...
 ```
 
 The live acceptance suite runs against a disposable database when
-`OPENGAUSS_DSN` is set:
+`OPENGAUSS_DSN` is set. TLS is not part of the live environment: run with
+`sslmode=disable` and record the TLS column as deferred. The recorded 7.0.0
+passes cover A and B compatibility modes; 5.x and 6.x still need their own
+endpoints.
 
 ```sh
 OPENGAUSS_DSN="host=... user=... password=... dbname=..." go test -run '^TestLive' -v ./...

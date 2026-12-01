@@ -38,10 +38,6 @@ func (f *copyOutFormat) useCSVDefaults() {
 	f.null = nil
 }
 
-// errCopyInBinary is reported when a COPY ... FROM STDIN statement asks for a
-// binary stream, whose row encoding the driver does not implement.
-var errCopyInBinary = errors.New("opengauss: COPY ... FROM STDIN uses binary format, which this driver does not support; use FORMAT text or FORMAT csv")
-
 // CopyFormat is the representation of a COPY stream.
 type CopyFormat int
 
@@ -52,7 +48,24 @@ const (
 	// CopyFormatCSV is the CSV format: comma-separated fields, a double quote
 	// for quoting and an unquoted empty field for NULL by default.
 	CopyFormatCSV
+	// CopyFormatBinary is the binary format: one tagged PGCOPY header, then one
+	// tuple per row and a trailer. A value is the field's raw binary encoding,
+	// because the COPY protocol carries no type OIDs for the driver to encode
+	// with.
+	CopyFormatBinary
 )
+
+// String names the format in errors and command output.
+func (f CopyFormat) String() string {
+	switch f {
+	case CopyFormatCSV:
+		return "csv"
+	case CopyFormatBinary:
+		return "binary"
+	default:
+		return "text"
+	}
+}
 
 // CopyInOptions selects the representation of a COPY ... FROM STDIN stream.
 // The zero value is the default text format, so CopyIn needs no options.
@@ -62,6 +75,11 @@ const (
 // NULL is the unquoted empty field. Header asks the server to expect a header
 // line; the caller still writes that line as its first row, because the COPY
 // protocol carries rows only.
+//
+// CopyFormatBinary writes each row as a PGCOPY tuple. A field value must be the
+// field's binary representation as []byte or string; a nil value is NULL. The
+// CSV options do not apply, and the driver writes the stream header once before
+// the first row and the trailer when the stream finishes.
 type CopyInOptions struct {
 	Format    CopyFormat
 	Header    bool
@@ -526,12 +544,12 @@ func applyCopyInOptions(options []copyOption) (CopyInOptions, error) {
 	if err != nil {
 		return CopyInOptions{}, err
 	}
-	if kind == copyOptionBinary {
-		return CopyInOptions{}, errCopyInBinary
-	}
 	result := CopyInOptions{Format: CopyFormatText}
-	if kind == copyOptionCSV {
+	switch kind {
+	case copyOptionCSV:
 		result.Format = CopyFormatCSV
+	case copyOptionBinary:
+		result.Format = CopyFormatBinary
 	}
 	for _, option := range options {
 		switch option.name {
@@ -578,6 +596,9 @@ func applyCopyInOptions(options []copyOption) (CopyInOptions, error) {
 			if !option.hasValue {
 				return CopyInOptions{}, errors.New("opengauss: COPY option ENCODING needs a value")
 			}
+			if kind == copyOptionBinary {
+				return CopyInOptions{}, errors.New("opengauss: COPY option ENCODING is available only with FORMAT text or csv")
+			}
 			if err := checkCopyEncoding(option.value); err != nil {
 				return CopyInOptions{}, err
 			}
@@ -616,6 +637,12 @@ func checkCopyInOptions(options CopyInOptions) (CopyInOptions, error) {
 		}
 		return options, nil
 	case CopyFormatCSV:
+	case CopyFormatBinary:
+		if options.Header || options.Delimiter != 0 || options.Quote != 0 ||
+			options.Escape != 0 || options.Null != "" {
+			return CopyInOptions{}, errors.New("opengauss: DELIMITER, QUOTE, ESCAPE, NULL and HEADER are available only with CopyFormatCSV")
+		}
+		return options, nil
 	default:
 		return CopyInOptions{}, fmt.Errorf("opengauss: unknown COPY format %d", int(options.Format))
 	}

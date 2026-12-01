@@ -34,6 +34,27 @@ func (m SSLMode) valid() bool {
 	return false
 }
 
+// VectorTypesMode controls whether a physical connection probes pg_catalog for
+// the vector family OIDs when it is opened.
+type VectorTypesMode string
+
+const (
+	// VectorTypesOff leaves the probe to an explicit DetectVectorTypes call.
+	VectorTypesOff VectorTypesMode = "off"
+	// VectorTypesAuto probes once per physical connection after the session is
+	// ready. A failed probe leaves the type names unknown rather than blocking
+	// the connection, unless the session itself was left unusable.
+	VectorTypesAuto VectorTypesMode = "auto"
+)
+
+func (m VectorTypesMode) valid() bool {
+	switch m {
+	case VectorTypesOff, VectorTypesAuto:
+		return true
+	}
+	return false
+}
+
 // Target is one endpoint. A Host that starts with "/" names a Unix-domain
 // socket directory; every other host is a TCP address. A connector tries its
 // targets in order.
@@ -134,6 +155,11 @@ type Config struct {
 	// TargetSessionAttrs restricts which server roles a connection may use. The
 	// zero value means "any", which skips the role probe entirely.
 	TargetSessionAttrs TargetSessionAttrs
+
+	// VectorTypes selects the vector type detection policy. The zero value
+	// leaves detection to an explicit DetectVectorTypes call; VectorTypesAuto
+	// probes once per physical connection.
+	VectorTypes VectorTypesMode
 
 	// passfile and passfileExplicit remember where a missing password may be
 	// resolved, so each target can be matched against its own entry.
@@ -497,10 +523,12 @@ func splitEndpoint(endpoint string) (host, port string, hasPort bool, err error)
 }
 
 // newConfig validates the parsed parameter set. Explicit settings are
-// authoritative; only host, port, database name and sslmode have defaults.
+// authoritative; only host, port, database name, sslmode and vector_types have
+// defaults.
 func newConfig(values map[string]string) (*Config, error) {
 	cfg := &Config{
-		SSLMode: SSLModePrefer,
+		SSLMode:     SSLModePrefer,
+		VectorTypes: VectorTypesOff,
 	}
 	var fallbackApplicationName string
 	for key, value := range values {
@@ -534,6 +562,12 @@ func newConfig(values map[string]string) (*Config, error) {
 				return nil, fmt.Errorf("opengauss: unsupported target_session_attrs %q: use any, read-write, read-only, primary, standby or prefer-standby", value)
 			}
 			cfg.TargetSessionAttrs = attrs
+		case "vector_types":
+			mode := VectorTypesMode(value)
+			if !mode.valid() {
+				return nil, fmt.Errorf("opengauss: unsupported vector_types %q: use off or auto", value)
+			}
+			cfg.VectorTypes = mode
 		case "sslrootcert":
 			cfg.SSLRootCert = value
 		case "sslcert":

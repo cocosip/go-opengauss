@@ -1,6 +1,7 @@
 package opengauss
 
 import (
+	"bytes"
 	"context"
 	"database/sql/driver"
 	"errors"
@@ -45,6 +46,11 @@ func TestCopyInSQL(t *testing.T) {
 			table:   "logs",
 			options: CopyInOptions{Format: CopyFormatCSV, Delimiter: ';', Quote: '\''},
 			want:    `COPY "logs" FROM STDIN WITH (FORMAT csv, DELIMITER ';', QUOTE '''')`,
+		},
+		{
+			table: "logs", columns: []string{"id", "payload"},
+			options: CopyInOptions{Format: CopyFormatBinary},
+			want:    `COPY "logs" ("id", "payload") FROM STDIN WITH (FORMAT binary)`,
 		},
 	}
 	for _, tc := range tests {
@@ -183,10 +189,11 @@ func TestCopyInOptionErrors(t *testing.T) {
 		statement string
 		err       string
 	}{
-		{`COPY "logs" FROM STDIN WITH (FORMAT binary)`, "binary format"},
-		{`COPY "logs" FROM STDIN BINARY`, "binary format"},
 		{`COPY "logs" FROM STDIN WITH (FORMAT xsv)`, "unknown COPY format"},
 		{`COPY "logs" FROM STDIN WITH (ENCODING 'GBK')`, "ENCODING \"GBK\" is not implemented"},
+		{`COPY "logs" FROM STDIN WITH (FORMAT binary, ENCODING 'UTF8')`, "ENCODING is available only with FORMAT text or csv"},
+		{`COPY "logs" FROM STDIN WITH (FORMAT binary, HEADER)`, "HEADER is available only with FORMAT csv"},
+		{`COPY "logs" FROM STDIN WITH (FORMAT binary, DELIMITER '|')`, "DELIMITER is available only with FORMAT csv"},
 		{`COPY "logs" FROM STDIN WITH (FORMAT csv, FORCE_QUOTE *)`, "TO STDOUT only"},
 		{`COPY "logs" FROM STDIN WITH (FORMAT csv, FORCE_NOT_NULL (a))`, "no column names"},
 		{`COPY "logs" FROM STDIN WITH (FORMAT csv, FORCE_NULL (a))`, "no column names"},
@@ -227,6 +234,44 @@ func TestCopyInOptionErrors(t *testing.T) {
 	}
 	if options.Format != CopyFormatCSV {
 		t.Errorf("options = %#v, want the CSV format", options)
+	}
+	// FORMAT binary is the supported binary input format.
+	const binary = `COPY "logs" FROM STDIN WITH (FORMAT binary)`
+	_, clauseEnd = copyDirection(binary)
+	options, err = parseCopyInOptions(binary, clauseEnd)
+	if err != nil {
+		t.Fatalf("parseCopyInOptions with FORMAT binary: %v", err)
+	}
+	if options.Format != CopyFormatBinary {
+		t.Errorf("options = %#v, want the binary format", options)
+	}
+	// The legacy BINARY word selects the same format.
+	const legacy = `COPY "logs" FROM STDIN BINARY`
+	_, clauseEnd = copyDirection(legacy)
+	options, err = parseCopyInOptions(legacy, clauseEnd)
+	if err != nil {
+		t.Fatalf("parseCopyInOptions with BINARY: %v", err)
+	}
+	if options.Format != CopyFormatBinary {
+		t.Errorf("options = %#v, want the binary format", options)
+	}
+}
+
+func TestEncodeCopyBinaryRow(t *testing.T) {
+	row, err := encodeCopyRow(nil, namedValues([]driver.Value{
+		[]byte{1, 2}, "text", nil, []byte{},
+	}), CopyInOptions{Format: CopyFormatBinary})
+	if err != nil {
+		t.Fatalf("encodeCopyRow: %v", err)
+	}
+	want := copyBinaryTupleBytes([]byte{1, 2}, "text", nil, []byte{})
+	if !bytes.Equal(row, want) {
+		t.Errorf("row = %x, want %x", row, want)
+	}
+	if _, err := encodeCopyRow(nil, namedValues([]driver.Value{int64(1)}),
+		CopyInOptions{Format: CopyFormatBinary}); err == nil ||
+		!strings.Contains(err.Error(), "raw bytes") {
+		t.Errorf("an int in a binary row = %v, want an explanation that raw bytes are required", err)
 	}
 }
 
@@ -297,6 +342,110 @@ func TestCopyInStreamsRows(t *testing.T) {
 	}
 	if server.connections() != 1 {
 		t.Errorf("connections = %d, want the stream to reuse one session", server.connections())
+	}
+}
+
+func TestCopyInBinaryStreamsRows(t *testing.T) {
+	rowsCh := make(chan []string, 1)
+	server := newFakeServer(t, func(s *fakeSession) {
+		s.completeStartup(nil)
+		s.expectSimpleQuery()
+		s.sendCommandComplete("BEGIN")
+		s.sendReady(proto.TxnInTransaction)
+
+		if query := s.expectSimpleQuery(); query != `COPY "logs" ("id", "label", "payload") FROM STDIN WITH (FORMAT binary)` {
+			s.fail("copy query = %q", query)
+			return
+		}
+		s.sendCopyInResponse(1, 3)
+		rowsCh <- s.readCopyRows()
+		s.sendCommandComplete("COPY 2")
+		s.sendReady(proto.TxnInTransaction)
+
+		s.expectSimpleQuery()
+		s.sendCommandComplete("ROLLBACK")
+		s.sendReady(proto.TxnIdle)
+
+		s.expectPing()
+		s.expectType(proto.MsgTerminate)
+	})
+
+	db := openTestDB(t, testDSN(server, ""))
+	defer func() { _ = db.Close() }()
+	ctx := testContext(t)
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	copyIn, err := CopyInWithOptions(tx, "logs",
+		CopyInOptions{Format: CopyFormatBinary}, "id", "label", "payload")
+	if err != nil {
+		t.Fatalf("CopyInWithOptions: %v", err)
+	}
+	if err := copyIn.Exec([]byte{0, 0, 0, 1}, "alpha", []byte{0xde, 0xad}); err != nil {
+		t.Fatalf("Exec row 1: %v", err)
+	}
+	if err := copyIn.Exec(nil, []byte{}, nil); err != nil {
+		t.Fatalf("Exec row 2: %v", err)
+	}
+	if err := copyIn.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("PingContext: %v", err)
+	}
+
+	rows := <-rowsCh
+	want := []string{
+		string(copyBinaryHeaderBytes(nil)),
+		string(copyBinaryTupleBytes([]byte{0, 0, 0, 1}, "alpha", []byte{0xde, 0xad})),
+		string(copyBinaryTupleBytes(nil, []byte{}, nil)),
+		string(copyBinaryTrailerBytes()),
+	}
+	if !reflect.DeepEqual(rows, want) {
+		t.Errorf("binary stream = %x, want %x", rows, want)
+	}
+	if server.connections() != 1 {
+		t.Errorf("connections = %d, want the stream to reuse one session", server.connections())
+	}
+}
+
+// TestCopyInRejectsAFormatMismatch proves the driver refuses a stream whose
+// announced format is not the one the statement asked for, instead of encoding
+// rows under the wrong rules.
+func TestCopyInRejectsAFormatMismatch(t *testing.T) {
+	server := newFakeServer(t, func(s *fakeSession) {
+		s.completeStartup(nil)
+		s.expectSimpleQuery()
+		s.sendCommandComplete("BEGIN")
+		s.sendReady(proto.TxnInTransaction)
+
+		// The statement asks for binary but the server announces text.
+		s.expectSimpleQuery()
+		s.sendCopyInResponse(0, 1)
+	})
+
+	db := openTestDB(t, testDSN(server, ""))
+	defer func() { _ = db.Close() }()
+	ctx := testContext(t)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	copyIn, err := CopyInWithOptions(tx, "logs", CopyInOptions{Format: CopyFormatBinary}, "id")
+	if err != nil {
+		t.Fatalf("CopyInWithOptions: %v", err)
+	}
+	err = copyIn.Exec([]byte{1})
+	if err == nil || !strings.Contains(err.Error(), "asked for binary") {
+		t.Fatalf("Exec = %v, want a binary-format refusal", err)
+	}
+	if idle := db.Stats().Idle; idle != 0 {
+		t.Errorf("idle connections = %d, want 0 because the session must be discarded", idle)
 	}
 }
 
@@ -640,7 +789,6 @@ func TestCopyInRejectsUnimplementedOptions(t *testing.T) {
 		statement string
 		err       string
 	}{
-		{`COPY "logs" FROM STDIN WITH (FORMAT binary)`, "binary format"},
 		{`COPY "logs" FROM STDIN WITH (ENCODING 'GBK')`, "ENCODING \"GBK\" is not implemented"},
 		{`COPY "logs" FROM STDIN WITH (FORMAT csv, FORCE_QUOTE *)`, "TO STDOUT only"},
 		{`COPY "logs" FROM STDIN WITH (FORMAT csv, FORCE_NULL (a))`, "no column names"},
@@ -1055,6 +1203,17 @@ func TestParseCopyResponseFormats(t *testing.T) {
 	if _, _, err := parseCopyResponse(body(0, 1)); err == nil ||
 		!strings.Contains(err.Error(), "column 1 uses binary format") {
 		t.Fatalf("per-column binary format = %v, want a refusal", err)
+	}
+	if format, columns, err = parseCopyResponse(body(1, 1, 1)); err != nil || format != 1 || columns != 2 {
+		t.Fatalf("parseCopyResponse = (%d, %d, %v), want binary with two columns", format, columns, err)
+	}
+	if _, _, err := parseCopyResponse(body(1, 0)); err == nil ||
+		!strings.Contains(err.Error(), "column 1 uses text format") {
+		t.Fatalf("per-column text format in a binary stream = %v, want a refusal", err)
+	}
+	if _, _, err := parseCopyResponse(body(2, 2)); err == nil ||
+		!strings.Contains(err.Error(), "neither text nor binary") {
+		t.Fatalf("unknown overall format = %v, want a refusal", err)
 	}
 	if _, _, err := parseCopyResponse([]byte{0, 0}); err == nil {
 		t.Error("a truncated copy response was accepted")

@@ -48,7 +48,7 @@ func (r *rows) ColumnTypeDatabaseTypeName(index int) string {
 	if index < 0 || index >= len(r.columns) {
 		return ""
 	}
-	return oid.TypeName(r.columns[index].oid)
+	return columnTypeName(r.conn, r.columns[index].oid)
 }
 
 // ColumnTypeScanType implements driver.RowsColumnTypeScanType.

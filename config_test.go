@@ -387,6 +387,38 @@ func TestParseConfigTargetSessionAttrs(t *testing.T) {
 	}
 }
 
+func TestParseConfigVectorTypes(t *testing.T) {
+	clearPGEnvironment(t)
+	tests := []struct {
+		dsn  string
+		want VectorTypesMode
+	}{
+		{"host=db user=alice", VectorTypesOff},
+		{"host=db user=alice vector_types=off", VectorTypesOff},
+		{"host=db user=alice vector_types=auto", VectorTypesAuto},
+		{"postgres://alice@db/app?vector_types=auto", VectorTypesAuto},
+	}
+	for _, tc := range tests {
+		cfg, err := parseConfig(tc.dsn)
+		if err != nil {
+			t.Errorf("parseConfig(%q): %v", tc.dsn, err)
+			continue
+		}
+		if cfg.VectorTypes != tc.want {
+			t.Errorf("parseConfig(%q) VectorTypes = %q, want %q", tc.dsn, cfg.VectorTypes, tc.want)
+		}
+	}
+}
+
+func TestParseConfigRejectsUnknownVectorTypes(t *testing.T) {
+	clearPGEnvironment(t)
+	if _, err := parseConfig("host=db user=alice vector_types=always"); err == nil {
+		t.Fatal("parseConfig accepted an unknown vector_types value")
+	} else if !strings.Contains(err.Error(), "vector_types") {
+		t.Fatalf("error = %v, want a vector_types message", err)
+	}
+}
+
 func TestTargetSessionAttrsPrecedence(t *testing.T) {
 	clearPGEnvironment(t)
 	t.Setenv("PGTARGETSESSIONATTRS", "standby")

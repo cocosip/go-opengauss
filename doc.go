@@ -29,6 +29,24 @@
 // product, major, minor and patch on the physical connection. It is refused
 // inside a transaction, where a failed probe would abort the caller's work.
 //
+// # Vector types
+//
+// The 7.x kernel declares vector, halfvec and sparsevec, and the driver names
+// their OIDs without a catalog lookup. A 6.x dataVec extension installs the same
+// type names with other OIDs, so DetectVectorTypes reads the OIDs from
+// pg_catalog.pg_type and caches their names on the physical connection, which
+// makes ColumnTypeDatabaseTypeName report the type there too. The cache belongs
+// to one session: call it on the db.Conn that runs the vector queries, and call
+// it again after a reconnect. It is refused inside a transaction for the same
+// reason as the version probe.
+//
+// Setting vector_types=auto in the DSN runs the same probe once when a physical
+// connection is opened. The default off keeps connecting free of the extra round
+// trip. A failed auto probe leaves the names unknown rather than failing the
+// connection, unless the session itself was left unusable. The probe is version
+// independent: a 5.x server returns no rows, a 6.x dataVec server returns its
+// OIDs, and a 7.x kernel returns the built-in ones.
+//
 // # Custom TLS
 //
 // RegisterTLSConfig associates a *tls.Config with a name that can be used as
@@ -98,11 +116,14 @@
 //
 // CopyIn streams rows into a table inside a transaction with COPY ... FROM
 // STDIN, using the default text format. CopyInWithOptions selects CopyFormatCSV
-// instead, where a nil value is the unquoted NULL string, an empty string is
-// quoted so it cannot read as NULL, and Header asks the server to expect a
-// header line that the caller writes as its first row. A COPY ... FROM STDIN
-// statement prepared by the caller is read with the options it states, and a
-// binary stream or an option the encoder cannot write is refused when the
+// or CopyFormatBinary instead. In CSV a nil value is the unquoted NULL string,
+// an empty string is quoted so it cannot read as NULL, and Header asks the
+// server to expect a header line that the caller writes as its first row. In
+// binary every field must be the value's binary representation as []byte or
+// string, and nil is NULL, because the COPY protocol carries no type OIDs; the
+// driver writes the PGCOPY header once and the trailer when the stream ends. A
+// COPY ... FROM STDIN statement prepared by the caller is read with the options
+// it states, and an option the encoder cannot write is refused when the
 // statement is prepared.
 //
 // The inverse direction is read through QueryContext: a COPY ... TO STDOUT

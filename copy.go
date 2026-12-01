@@ -18,7 +18,8 @@ import (
 // Call Exec once per row and then Close, which finishes the stream and reads
 // the server's result. A row is written in the default text COPY format: values
 // are converted like other parameters, NULL becomes \N, and tabs, newlines,
-// carriage returns and backslashes are escaped. Use CopyInWithOptions for CSV.
+// carriage returns and backslashes are escaped. Use CopyInWithOptions for CSV
+// or binary.
 func CopyIn(tx *sql.Tx, table string, columns ...string) (*CopyInStatement, error) {
 	return CopyInWithOptions(tx, table, CopyInOptions{}, columns...)
 }
@@ -30,6 +31,10 @@ func CopyIn(tx *sql.Tx, table string, columns ...string) (*CopyInStatement, erro
 // string is quoted with the statement's quote and escape characters. Header
 // only asks the server to expect a header line; the caller writes that line as
 // its first row, because the COPY protocol carries rows only.
+//
+// With CopyFormatBinary, each field must be the value's binary representation
+// as []byte or string, and nil is NULL. The driver writes the PGCOPY header
+// once when the stream starts and the trailer when it finishes.
 func CopyInWithOptions(tx *sql.Tx, table string, options CopyInOptions, columns ...string) (*CopyInStatement, error) {
 	if tx == nil {
 		return nil, errors.New("opengauss: CopyIn needs a transaction")
@@ -92,28 +97,30 @@ func copyInSQL(table string, columns []string, options CopyInOptions) string {
 		b.WriteByte(')')
 	}
 	b.WriteString(" FROM STDIN")
-	if options.Format != CopyFormatCSV {
-		return b.String()
+	switch options.Format {
+	case CopyFormatBinary:
+		b.WriteString(" WITH (FORMAT binary)")
+	case CopyFormatCSV:
+		// Only options that differ from the CSV defaults are sent, so the
+		// server parses the same representation the encoder writes.
+		b.WriteString(" WITH (FORMAT csv")
+		if options.Delimiter != ',' {
+			b.WriteString(", DELIMITER " + quoteCopyOptionLiteral(string(options.Delimiter)))
+		}
+		if options.Quote != '"' {
+			b.WriteString(", QUOTE " + quoteCopyOptionLiteral(string(options.Quote)))
+		}
+		if options.Escape != options.Quote {
+			b.WriteString(", ESCAPE " + quoteCopyOptionLiteral(string(options.Escape)))
+		}
+		if options.Header {
+			b.WriteString(", HEADER true")
+		}
+		if options.Null != "" {
+			b.WriteString(", NULL " + quoteCopyOptionLiteral(options.Null))
+		}
+		b.WriteByte(')')
 	}
-	// Only options that differ from the CSV defaults are sent, so the server
-	// parses the same representation the encoder writes.
-	b.WriteString(" WITH (FORMAT csv")
-	if options.Delimiter != ',' {
-		b.WriteString(", DELIMITER " + quoteCopyOptionLiteral(string(options.Delimiter)))
-	}
-	if options.Quote != '"' {
-		b.WriteString(", QUOTE " + quoteCopyOptionLiteral(string(options.Quote)))
-	}
-	if options.Escape != options.Quote {
-		b.WriteString(", ESCAPE " + quoteCopyOptionLiteral(string(options.Escape)))
-	}
-	if options.Header {
-		b.WriteString(", HEADER true")
-	}
-	if options.Null != "" {
-		b.WriteString(", NULL " + quoteCopyOptionLiteral(options.Null))
-	}
-	b.WriteByte(')')
 	return b.String()
 }
 
@@ -387,10 +394,12 @@ func (c *conn) beginCopyIn(ctx context.Context, owner *copyStmt) error {
 				c.endOperation(watcher)
 				return err
 			}
-			if format != 0 {
+			wantBinary := owner.options.Format == CopyFormatBinary
+			if (format == 1) != wantBinary {
 				c.bad = true
 				c.endOperation(watcher)
-				return fmt.Errorf("opengauss: COPY uses binary format, which this driver does not request")
+				return fmt.Errorf("opengauss: the server announced a %s COPY ... FROM STDIN stream, but the statement asked for %s",
+					CopyFormat(format), owner.options.Format)
 			}
 			c.copying = true
 			c.copyOwner = owner
@@ -398,6 +407,17 @@ func (c *conn) beginCopyIn(ctx context.Context, owner *copyStmt) error {
 			c.copyOptions = owner.options
 			c.copyWatcher = watcher
 			c.copyCtx = ctx
+			if wantBinary {
+				if err := c.sendFrames(copyDataFrame(copyBinaryHeader())); err != nil {
+					c.copying = false
+					c.copyOwner = nil
+					c.copyWatcher = nil
+					c.copyCtx = nil
+					c.bad = true
+					c.endOperation(watcher)
+					return c.wrapIOError(ctx, "copy", err)
+				}
+			}
 			return nil
 		case proto.MsgErrorResponse:
 			serverErr := parseErrorResponse(body)
@@ -522,6 +542,13 @@ func (c *conn) finishCopyIn() (string, error) {
 		c.copyOwner = nil
 	}
 
+	if c.copyOptions.Format == CopyFormatBinary {
+		if err := c.sendFrames(copyDataFrame(copyBinaryTrailer())); err != nil {
+			c.bad = true
+			c.endOperation(watcher)
+			return "", c.wrapIOError(ctx, "copy", err)
+		}
+	}
 	if err := c.sendFrames(proto.NewMessageWriter(proto.MsgCopyDone).Finish()); err != nil {
 		c.bad = true
 		c.endOperation(watcher)
@@ -584,6 +611,9 @@ func parseCopyResponse(body []byte) (format byte, columns int, err error) {
 	if r.Err != nil || count < 0 {
 		return 0, 0, proto.ErrMalformedMessage
 	}
+	if format != 0 && format != 1 {
+		return 0, 0, fmt.Errorf("opengauss: COPY stream format %d is neither text nor binary", format)
+	}
 	for i := 0; i < count; i++ {
 		columnFormat := r.Int16()
 		if r.Err != nil {
@@ -604,10 +634,20 @@ func parseCopyResponse(body []byte) (format byte, columns int, err error) {
 
 // encodeCopyRow renders one row in the representation the statement selected.
 func encodeCopyRow(dest []byte, args []driver.NamedValue, options CopyInOptions) ([]byte, error) {
-	if options.Format == CopyFormatCSV {
+	switch options.Format {
+	case CopyFormatCSV:
 		return encodeCopyCSVRow(dest, args, options)
+	case CopyFormatBinary:
+		return appendCopyBinaryTuple(dest, args)
 	}
 	return encodeCopyTextRow(dest, args)
+}
+
+// copyDataFrame wraps one binary COPY chunk in a CopyData message.
+func copyDataFrame(payload []byte) []byte {
+	writer := proto.NewMessageWriter(proto.MsgCopyData)
+	writer.Bytes(payload)
+	return writer.Finish()
 }
 
 // encodeCopyTextRow renders one row of the default text format: values

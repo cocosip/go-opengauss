@@ -136,6 +136,17 @@ func TypeName(typeOID int32) string {
 	return ""
 }
 
+// IsVector reports whether typeOID is one of the 7.x kernel vector OIDs or an
+// array of them. DetectVectorTypes uses it to suppress a hardcoded name when a
+// probe says the current server does not provide that type.
+func IsVector(typeOID int32) bool {
+	switch typeOID {
+	case Vector, Halfvec, Sparsevec, 8308, 8309, 8310:
+		return true
+	}
+	return false
+}
+
 // ScanType returns the Go type that Decode produces for a type OID. Unknown
 // types are returned as text.
 func ScanType(typeOID int32) reflect.Type {

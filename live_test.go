@@ -1,11 +1,13 @@
 package opengauss
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -472,6 +474,88 @@ func TestLiveCopyOut(t *testing.T) {
 	}
 }
 
+// TestLiveCopyBinaryIn round-trips raw binary COPY input on a real server. The
+// COPY protocol carries no type OIDs, so every field is supplied in its binary
+// representation: int4 is four big-endian bytes, text is UTF-8 bytes and bytea
+// is the raw value.
+func TestLiveCopyBinaryIn(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	table := liveTableName("opengauss_live_copy_binary")
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	// The temporary table and the COPY stream share the transaction's physical
+	// session, so the table cannot disappear between the two calls.
+	if _, err := tx.ExecContext(ctx, "CREATE TEMP TABLE "+table+" (id int4, label text, payload bytea)"); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("CREATE TEMP TABLE: %v", err)
+	}
+	copyIn, err := CopyInWithOptions(tx, table,
+		CopyInOptions{Format: CopyFormatBinary}, "id", "label", "payload")
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("CopyInWithOptions: %v", err)
+	}
+	if err := copyIn.Exec([]byte{0, 0, 0, 1}, "alpha", []byte{0xde, 0xad}); err != nil {
+		t.Fatalf("binary row 1: %v", err)
+	}
+	if err := copyIn.Exec(nil, []byte{}, nil); err != nil {
+		t.Fatalf("binary row 2: %v", err)
+	}
+	if err := copyIn.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, "SELECT id, label, payload FROM "+table+" ORDER BY label")
+	if err != nil {
+		t.Fatalf("SELECT after binary input: %v", err)
+	}
+	var (
+		ids      []sql.NullInt64
+		labels   []string
+		payloads [][]byte
+	)
+	for rows.Next() {
+		var id sql.NullInt64
+		var label string
+		var payload []byte
+		if err := rows.Scan(&id, &label, &payload); err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		ids = append(ids, id)
+		labels = append(labels, label)
+		payloads = append(payloads, payload)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("Close rows: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if want := []string{"", "alpha"}; !reflect.DeepEqual(labels, want) {
+		t.Fatalf("labels = %#v, want %#v", labels, want)
+	}
+	if len(ids) != 2 || ids[0].Valid || !ids[1].Valid || ids[1].Int64 != 1 {
+		t.Fatalf("ids = %#v, want NULL then 1", ids)
+	}
+	if len(payloads) != 2 || payloads[0] != nil || !bytes.Equal(payloads[1], []byte{0xde, 0xad}) {
+		t.Fatalf("payloads = %#v, want nil then the raw bytes", payloads)
+	}
+}
+
 // TestLiveEncodings verifies the UTF-8 client contract and a non-ASCII round
 // trip against a real server, including bytea bytes that are not valid UTF-8.
 func TestLiveEncodings(t *testing.T) {
@@ -832,20 +916,32 @@ func TestLiveTypes(t *testing.T) {
 		checkOne(t, "SELECT 0.5::float4", "float4", 0.5)
 		checkOne(t, "SELECT (-1.25)::float8", "float8", -1.25)
 		checkOne(t, "SELECT 'plain'::text", "text", "plain")
-		checkOne(t, "SELECT ''::text", "text", "")
+		// A mode follows Oracle's empty-string-is-NULL rule, so the server sends
+		// NULL for an empty text or bytea value; the driver must not invent "".
+		emptyText, emptyBytea := any(""), any([]byte{})
+		if compatibility == "A" {
+			emptyText, emptyBytea = nil, nil
+		}
+		checkOne(t, "SELECT ''::text", "text", emptyText)
 		checkOne(t, "SELECT 'v'::varchar(10)", "varchar", "v")
 		checkOne(t, "SELECT 'c'::\"char\"", "char", "c")
 		checkOne(t, "SELECT 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid",
 			"uuid", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
 		checkOne(t, `SELECT '\x00ff80'::bytea`, "bytea", []byte{0x00, 0xff, 0x80})
-		checkOne(t, "SELECT ''::bytea", "bytea", []byte{})
+		checkOne(t, "SELECT ''::bytea", "bytea", emptyBytea)
 		checkOne(t, "SELECT B'1010'", "bit", "1010")
 		checkOne(t, "SELECT '1 day 02:03:04'::interval", "interval", "1 day 02:03:04")
 		// Numeric keeps every digit as text, so no precision is lost to a float.
 		checkOne(t, "SELECT CAST(123456789012345678901234567890 AS numeric(38,0))",
 			"numeric", "123456789012345678901234567890")
 		checkOne(t, "SELECT 12.345::numeric(8,3)", "numeric", "12.345")
-		checkOne(t, "SELECT '2024-02-29'::date", "date",
+		dateType := "date"
+		if compatibility == "A" {
+			// Oracle's DATE carries a time, so A mode reports this cast as
+			// timestamp without time zone.
+			dateType = "timestamp"
+		}
+		checkOne(t, "SELECT '2024-02-29'::date", dateType,
 			time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC))
 		// A timestamp with a fractional precision keeps the fraction; the zone
 		// the server appends is decoded into a fixed offset, which is what the
@@ -999,6 +1095,16 @@ func TestLiveVectorTypes(t *testing.T) {
 	}
 	defer func() { _ = pinned.Close() }()
 
+	// Resolve the vector OIDs from the catalog, so a 6.x dataVec build whose
+	// OIDs differ from the 7.x kernel types is named as well.
+	vectorTypes, err := DetectVectorTypes(ctx, pinned)
+	if err != nil {
+		t.Fatalf("DetectVectorTypes: %v", err)
+	}
+	if !vectorTypes.Available() {
+		t.Skip("the server does not provide a vector type")
+	}
+
 	if _, err := pinned.ExecContext(ctx, "CREATE TEMPORARY TABLE opengauss_live_vectors (id integer, embedding vector(3))"); err != nil {
 		t.Skipf("the server does not provide the vector type: %v", err)
 	}
@@ -1071,5 +1177,269 @@ func TestLiveVectorTypes(t *testing.T) {
 	}
 	if want := []int64{2, 1}; !reflect.DeepEqual(nearest, want) {
 		t.Errorf("nearest ids = %v, want %v", nearest, want)
+	}
+}
+
+// withVectorTypesAuto adds the DSN option to either a keyword/value or a URL
+// DSN, so the live test can exercise the automatic probe.
+func withVectorTypesAuto(dsn string) string {
+	if strings.Contains(dsn, "://") {
+		separator := "?"
+		if strings.Contains(dsn, "?") {
+			separator = "&"
+		}
+		return dsn + separator + "vector_types=auto"
+	}
+	return dsn + " vector_types=auto"
+}
+
+func TestLiveAutoVectorTypes(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	connector, err := NewConnector(withVectorTypesAuto(dsn))
+	if err != nil {
+		t.Fatalf("NewConnector: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("PingContext: %v", err)
+	}
+
+	pinned, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+
+	var available bool
+	if err := pinned.Raw(func(driverConn any) error {
+		c := driverConn.(*conn)
+		if !c.vectorTypesKnown {
+			t.Fatal("vector_types=auto did not probe the catalog")
+		}
+		available = c.vectorTypes.Available()
+		t.Logf("auto-detected vector types: %+v", c.vectorTypes)
+		return nil
+	}); err != nil {
+		t.Fatalf("Raw: %v", err)
+	}
+	if !available {
+		t.Log("the server has no vector type; the automatic probe reported none")
+		return
+	}
+
+	rows, err := pinned.QueryContext(ctx, "SELECT '[1,2,3]'::vector")
+	if err != nil {
+		t.Fatalf("vector query: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		t.Fatalf("ColumnTypes: %v", err)
+	}
+	if got := types[0].DatabaseTypeName(); !strings.EqualFold(got, "vector") {
+		t.Errorf("DatabaseTypeName = %q, want vector", got)
+	}
+}
+
+func TestLiveTransactionOptions(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	connector, err := NewConnector(dsn)
+	if err != nil {
+		t.Fatalf("NewConnector: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	tests := []struct {
+		name      string
+		opts      *sql.TxOptions
+		isolation []string
+		readOnly  string
+	}{
+		{"default", nil, []string{"read committed"}, "off"},
+		{"read committed", &sql.TxOptions{Isolation: sql.LevelReadCommitted}, []string{"read committed"}, "off"},
+		{"repeatable read", &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, []string{"repeatable read"}, "off"},
+		{"snapshot", &sql.TxOptions{Isolation: sql.LevelSnapshot}, []string{"repeatable read"}, "off"},
+		// This 7.0 B-mode build accepts SERIALIZABLE and reports repeatable read.
+		{"serializable", &sql.TxOptions{Isolation: sql.LevelSerializable}, []string{"serializable", "repeatable read"}, "off"},
+		{"read only", &sql.TxOptions{ReadOnly: true}, []string{"read committed"}, "on"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, tc.opts)
+			if err != nil {
+				t.Fatalf("BeginTx: %v", err)
+			}
+			var isolation, readOnly string
+			if err := tx.QueryRowContext(ctx,
+				"SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only')").
+				Scan(&isolation, &readOnly); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("read transaction settings: %v", err)
+			}
+			matched := false
+			for _, want := range tc.isolation {
+				if strings.EqualFold(isolation, want) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Errorf("transaction_isolation = %q, want one of %v", isolation, tc.isolation)
+			}
+			if !strings.EqualFold(readOnly, tc.readOnly) {
+				t.Errorf("transaction_read_only = %q, want %q", readOnly, tc.readOnly)
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatalf("Rollback: %v", err)
+			}
+		})
+	}
+}
+
+func TestLiveCancellation(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	connector, err := NewConnector(dsn)
+	if err != nil {
+		t.Fatalf("NewConnector: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	pinned, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+
+	queryCtx, queryCancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	rows, err := pinned.QueryContext(queryCtx, "SELECT pg_sleep(5)")
+	if err == nil {
+		for rows.Next() {
+		}
+		err = rows.Err()
+		_ = rows.Close()
+	}
+	queryCancel()
+	if err == nil {
+		t.Fatal("pg_sleep completed without a cancellation")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation error = %v, want context deadline or cancellation", err)
+	}
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer pingCancel()
+	if err := pinned.PingContext(pingCtx); err != nil {
+		// The driver discards a session whose cancellation the server did not
+		// acknowledge inside the grace period. The pool must still recover.
+		t.Logf("the pinned session was discarded after cancellation: %v", err)
+		if err := db.PingContext(pingCtx); err != nil {
+			t.Fatalf("the pool did not recover after cancellation: %v", err)
+		}
+	}
+}
+
+func TestLiveModernSQL(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	connector, err := NewConnector(dsn)
+	if err != nil {
+		t.Fatalf("NewConnector: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	var compatibility string
+	if err := db.QueryRowContext(ctx, "SHOW sql_compatibility").Scan(&compatibility); err != nil {
+		t.Fatalf("SHOW sql_compatibility: %v", err)
+	}
+	t.Logf("sql_compatibility = %s", compatibility)
+
+	pinned, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+
+	if _, err := pinned.ExecContext(ctx, "CREATE TEMPORARY TABLE opengauss_modern_json (id integer, data jsonb)"); err != nil {
+		t.Skipf("jsonb is unavailable: %v", err)
+	}
+	if _, err := pinned.ExecContext(ctx,
+		`INSERT INTO opengauss_modern_json (id, data) VALUES ($1, $2::jsonb)`,
+		1, `{"a":{"b":1},"c":[1,2]}`); err != nil {
+		t.Fatalf("insert jsonb: %v", err)
+	}
+	var extracted, first, kind string
+	if err := pinned.QueryRowContext(ctx,
+		`SELECT jsonb_extract_path_text(data, 'a', 'b'),
+		        jsonb_extract_path_text(data, 'c', '0'),
+		        jsonb_typeof(jsonb_extract_path(data, 'c'))
+		   FROM opengauss_modern_json WHERE id = 1`).
+		Scan(&extracted, &first, &kind); err != nil {
+		t.Fatalf("jsonb path query: %v", err)
+	}
+	if extracted != "1" || first != "1" || kind != "array" {
+		t.Errorf("jsonb path values = %q/%q/%q, want 1/1/array", extracted, first, kind)
+	}
+
+	if compatibility != "B" && compatibility != "PG" {
+		t.Logf("identity and ON CONFLICT are not exercised in %s mode", compatibility)
+		return
+	}
+
+	if _, err := pinned.ExecContext(ctx,
+		"CREATE TEMPORARY TABLE opengauss_modern_identity (id integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, v text)"); err != nil {
+		t.Skipf("identity columns are unavailable: %v", err)
+	}
+	var id int64
+	if err := pinned.QueryRowContext(ctx,
+		"INSERT INTO opengauss_modern_identity (v) VALUES ($1) RETURNING id", "first").Scan(&id); err != nil {
+		t.Fatalf("identity insert: %v", err)
+	}
+	if id != 1 {
+		t.Errorf("identity id = %d, want 1", id)
+	}
+
+	if _, err := pinned.ExecContext(ctx,
+		`INSERT INTO opengauss_modern_identity (id, v) VALUES ($1, $2)
+		 ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v`, 1, "second"); err != nil {
+		var serverErr *Error
+		if errors.As(err, &serverErr) && serverErr.Code == "0A000" {
+			t.Logf("ON CONFLICT is unavailable on this build: %v", err)
+			return
+		}
+		t.Fatalf("ON CONFLICT: %v", err)
+	}
+	var updated string
+	if err := pinned.QueryRowContext(ctx,
+		"SELECT v FROM opengauss_modern_identity WHERE id = 1").Scan(&updated); err != nil {
+		t.Fatalf("read the ON CONFLICT row: %v", err)
+	}
+	if updated != "second" {
+		t.Errorf("ON CONFLICT returned %q, want second", updated)
 	}
 }

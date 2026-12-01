@@ -2,9 +2,11 @@ package opengauss
 
 import (
 	"bytes"
+	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 )
 
 // copyBinarySignature starts every COPY ... TO STDOUT binary stream.
@@ -12,6 +14,54 @@ var copyBinarySignature = []byte("PGCOPY\n\xff\r\n\x00")
 
 // copyBinaryHeaderLen is the signature, the flags and the extension length.
 const copyBinaryHeaderLen = 11 + 4 + 4
+
+// copyBinaryHeader builds the header that starts a binary COPY stream: the
+// PGCOPY signature, a zero flags word and an empty extension area.
+func copyBinaryHeader() []byte {
+	buf := append([]byte(nil), copyBinarySignature...)
+	buf = binary.BigEndian.AppendUint32(buf, 0)
+	buf = binary.BigEndian.AppendUint32(buf, 0)
+	return buf
+}
+
+// copyBinaryTrailer ends the tuples of a binary COPY stream. A field count of
+// -1 is the trailer; the stream then ends with CopyDone.
+func copyBinaryTrailer() []byte {
+	return binary.BigEndian.AppendUint16(nil, 0xffff)
+}
+
+// appendCopyBinaryTuple renders one binary COPY tuple: a field count, then each
+// field as a length-prefixed value with -1 for NULL. The COPY protocol carries
+// no type OIDs, so a value must already be the field's binary representation as
+// []byte or string; the driver cannot encode a Go int or float without guessing
+// the column's SQL type.
+func appendCopyBinaryTuple(dest []byte, args []driver.NamedValue) ([]byte, error) {
+	if len(args) > math.MaxInt16 {
+		return nil, fmt.Errorf("opengauss: a COPY binary row has %d fields, more than the protocol allows", len(args))
+	}
+	dest = binary.BigEndian.AppendUint16(dest, uint16(len(args)))
+	for i, arg := range args {
+		if arg.Value == nil {
+			dest = binary.BigEndian.AppendUint32(dest, 0xffffffff)
+			continue
+		}
+		var data []byte
+		switch value := arg.Value.(type) {
+		case []byte:
+			data = value
+		case string:
+			data = []byte(value)
+		default:
+			return nil, fmt.Errorf("opengauss: COPY column %d: binary format needs the field's raw bytes as []byte or string, got %T", i+1, arg.Value)
+		}
+		if len(data) > math.MaxInt32 {
+			return nil, fmt.Errorf("opengauss: COPY column %d is too large for a binary field: %d bytes", i+1, len(data))
+		}
+		dest = binary.BigEndian.AppendUint32(dest, uint32(len(data)))
+		dest = append(dest, data...)
+	}
+	return dest, nil
+}
 
 // consumeCopyBinaryHeader reports the size of the stream header, whose flags
 // must be zero and whose extension area is skipped. ok is false when the buffer

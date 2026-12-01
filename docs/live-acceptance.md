@@ -2,10 +2,11 @@
 
 This runbook provisions a disposable openGauss endpoint and records the live
 evidence that [development-progress.md](development-progress.md) requires. It
-has **not been executed in this workspace** (no Docker or WSL is installed
-here); the commands follow the official 7.0 container guide and must be
-adjusted to the build you actually run. Anything not observed on a real server
-stays unchecked in the tracker.
+was executed on 2026-12-01 against openGauss 7.0.0 B-mode and A-mode databases
+with `sslmode=disable`; the Docker recipe below is kept for a clean endpoint.
+TLS is excluded from that environment. The commands follow the official 7.0
+container guide and must be adjusted to the build you actually run. Anything not
+observed on a real server stays unchecked in the tracker.
 
 ## 1. Prerequisites
 
@@ -97,15 +98,23 @@ go test -run '^TestLive' -v .
 ```
 
 `TestLiveMultiVectorSearch` skips itself when the server lacks the vector type,
-and `TestLiveCopyOut` skips when the account cannot create a table. A skip is
-not a pass; keep the matching feature row open and record the reason.
+and `TestLiveCopyOut` skips when the account cannot create a table. The same
+suite includes `TestLiveCopyBinaryIn`, which round-trips binary COPY input, and
+`TestLiveVectorTypes`, which calls `DetectVectorTypes` before checking the
+vector column; `TestLiveAutoVectorTypes` opens a connection with
+`vector_types=auto` and checks the cached probe. `TestLiveTransactionOptions`
+covers isolation and read-only options, `TestLiveCancellation` cancels a
+`pg_sleep` and verifies pool recovery, and `TestLiveModernSQL` exercises JSONB
+path functions plus identity and `ON CONFLICT` where the mode supports them. A
+skip is not a pass; keep the matching feature row open and record the reason.
 
 ## 5. TLS verification (deferred)
 
 TLS work and live TLS evidence are deferred by the owner's decision; see
-[development-progress.md](development-progress.md#deferred-scope). Run the
-first passes with `sslmode=disable` and mark the TLS column deferred in the
-result. The steps below are kept for the run that resumes TLS.
+[development-progress.md](development-progress.md#deferred-scope). The
+2026-12-01 test environment does not include TLS, so run with `sslmode=disable`
+and mark the TLS column deferred in the result. The steps below are kept for the
+run that resumes TLS.
 
 `sslmode=require` proves that TLS was negotiated but does not verify the
 server's identity. For `verify-ca` or `verify-full`:
@@ -134,7 +143,7 @@ it:
 | Banner | `SELECT version()` verbatim |
 | Edition and mode | Lite/full and compatibility mode |
 | Authentication | SHA256, MD5, SM3 or GSSAPI |
-| TLS | `disable`, `require`, `verify-ca` or `verify-full` |
+| TLS | `disable` on the 2026-12-01 environment; TLS deferred until scope resumes |
 | Command | `OPENGAUSS_DSN=... go test -run '^TestLive' -v .` with the password redacted |
 | Results | Which `TestLive*` passed, skipped or failed |
 | Notes | Extensions, missing privileges, certificate caveats |
