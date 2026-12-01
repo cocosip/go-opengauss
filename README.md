@@ -156,7 +156,7 @@ its text is returned.
 
 | Value | Direction | Works | Fails |
 | --- | --- | --- | --- |
-| `[]byte` | parameter | `[]byte(`\x68656c6c6f`)` stores `hello` in a `bytea` column; a `string` in the legacy escape form works too | `[]byte{0x00, 0xff}` is sent as text, so the server rejects it with SQLSTATE 22021 (invalid byte sequence) |
+| `[]byte` | parameter | ``[]byte(`\x68656c6c6f`)`` stores `hello` in a `bytea` column; a `string` in the legacy escape form works too | `[]byte{0x00, 0xff}` is sent as text, so the server rejects it with SQLSTATE 22021 (invalid byte sequence) |
 | `numeric`, `json`, `jsonb`, `uuid`, `interval`, `vector` | result | `SELECT 123.45::numeric` scans into `string` as `123.45`, `SELECT '{"a":1}'::jsonb` as its exact text | `SELECT 1.5::numeric` cannot scan into `int64`; decode JSON with `encoding/json` and parse `numeric` yourself before narrowing it |
 | generated key | result metadata | `INSERT ... RETURNING id` through `QueryRowContext` returns the key | `res.LastInsertId()` returns `opengauss: LastInsertId is not supported; use INSERT ... RETURNING` |
 | `uint64` above `math.MaxInt64` | parameter | a `numeric(20,0)` column stores `18446744073709551615` unchanged, and `WHERE v = $1` matches it | a `bigint` column rejects it with SQLSTATE 22003 (numeric value out of range) from the server, not with a client-side conversion error |
