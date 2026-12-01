@@ -4,6 +4,16 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
+## Unreleased
+
+### Fixed
+
+- `ExecuteMultiSearch` accepts a `uint64` or `uint` session parameter above
+  `math.MaxInt64`: the value reaches `set_config` as its decimal text, the same
+  rule the driver applies to a SQL parameter, instead of failing in
+  `database/sql`'s converter. Every other type keeps the previous conversion
+  path. Covered by `TestExecuteMultiSearchAcceptsLargeUint64ScanParameter`.
+
 ## v0.1.1 — 2026-12-01
 
 ### Fixed
@@ -39,15 +49,18 @@ github.com/cocosip/go-opengauss@<version>`.
 
 ### Install
 
-- `v0.1.1` installs with the default `GOFLAGS`, `GOPROXY` and `GOSUMDB`
-  settings. No `GOSUMDB=off` and no `GOPRIVATE=github.com/cocosip/*` is needed:
-  `sum.golang.org` records the module, and a fresh download from an empty module
-  cache succeeds against both `proxy.golang.org` and `goproxy.cn`. The lookup
+- `v0.1.1` needs no installation workaround: no `GOSUMDB=off` and no
+  `GOPRIVATE=github.com/cocosip/*`. The module is public, its path is exactly
+  `github.com/cocosip/go-opengauss`, and `sum.golang.org` records `v0.1.0` and
+  `v0.1.1` (each lookup answers 200 with the module and `go.mod` hashes). The
   404 reported for `v0.1.0` was the transient state of a brand-new module
-  record; the retry now answers 200 with the module and `go.mod` hashes. The
-  release check for each tag is `go mod download
-  github.com/cocosip/go-opengauss@<version>` in an empty module with no
-  `GOPRIVATE`, `GONOSUMDB` or `GOSUMDB` configuration.
+  record; `v0.1.1` showed the same first-lookup state. A module mirror such as
+  `goproxy.cn`, and `proxy.golang.org` itself, can answer `@v/<version>.info`
+  with 404 for a while after a tag is pushed, while it refetches the origin;
+  retrying the same command after a few minutes is the fix, and no driver or
+  consumer setting changes it. The release check for each tag is `go mod
+  download github.com/cocosip/go-opengauss@<version>` in an empty module with
+  no `GOPRIVATE`, `GONOSUMDB` or `GOSUMDB` configuration.
 
 ### Documented limitations
 
