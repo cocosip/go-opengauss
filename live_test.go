@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/big"
 	"os"
 	"reflect"
 	"strings"
@@ -1441,5 +1443,125 @@ func TestLiveModernSQL(t *testing.T) {
 	}
 	if updated != "second" {
 		t.Errorf("ON CONFLICT returned %q, want second", updated)
+	}
+}
+
+// TestLiveUint64Parameters runs the unsigned-integer acceptance steps against a
+// real server: a value above math.MaxInt64 is stored unchanged in numeric, can
+// be matched with a bound parameter, and still fails on a bigint column with a
+// server range error instead of a client-side conversion error. It is skipped
+// unless OPENGAUSS_DSN is set.
+func TestLiveUint64Parameters(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	connector, err := NewConnector(dsn)
+	if err != nil {
+		t.Fatalf("NewConnector: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	// numeric(20,0) holds every uint64, while b is a bigint and rejects the
+	// values that belong above math.MaxInt64.
+	table := liveTableName("opengauss_live_uint")
+	if _, err := db.ExecContext(ctx, "CREATE TABLE "+table+" (id bigserial PRIMARY KEY, v numeric(20,0), b bigint)"); err != nil {
+		t.Skipf("cannot create a table: %v", err)
+	}
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+table)
+	}()
+
+	for _, tc := range []struct {
+		value uint64
+		want  string
+	}{
+		{math.MaxUint64, "18446744073709551615"},
+		{math.MaxInt64 + 1, "9223372036854775808"},
+		{math.MaxInt64, "9223372036854775807"},
+	} {
+		var id int64
+		var inserted string
+		if err := db.QueryRowContext(ctx,
+			"INSERT INTO "+table+" (v) VALUES ($1) RETURNING id, v", tc.value).Scan(&id, &inserted); err != nil {
+			t.Fatalf("INSERT ... RETURNING uint64 %d: %v", tc.value, err)
+		}
+		if inserted != tc.want {
+			t.Errorf("INSERT ... RETURNING uint64 %d returned %q, want %q", tc.value, inserted, tc.want)
+		}
+
+		var byID string
+		if err := db.QueryRowContext(ctx, "SELECT v FROM "+table+" WHERE id = $1", id).Scan(&byID); err != nil {
+			t.Fatalf("SELECT v WHERE id = %d: %v", id, err)
+		}
+		if byID != tc.want {
+			t.Errorf("SELECT v WHERE id = %d returned %q, want %q", id, byID, tc.want)
+		}
+		// The column arrives as the exact server text. database/sql has no
+		// *big.Int destination, so the text is parsed, which is the conversion
+		// an application performs before it stores an unsigned 64-bit value.
+		parsed, ok := new(big.Int).SetString(byID, 10)
+		if !ok {
+			t.Fatalf("SELECT v WHERE id = %d returned %q, which is not a decimal integer", id, byID)
+		}
+		if parsed.Cmp(new(big.Int).SetUint64(tc.value)) != 0 {
+			t.Errorf("SELECT v WHERE id = %d parsed to %s, want %d", id, parsed, tc.value)
+		}
+	}
+
+	// uint is 64 bits wide on the recorded platform; a 32-bit build cannot
+	// carry a value above MaxInt64 through it.
+	wantMaxRows, wantTotal := 1, 3
+	if maxUint := ^uint(0); uint64(maxUint) > math.MaxInt64 {
+		var id int64
+		var inserted string
+		if err := db.QueryRowContext(ctx,
+			"INSERT INTO "+table+" (v) VALUES ($1) RETURNING id, v", maxUint).Scan(&id, &inserted); err != nil {
+			t.Fatalf("INSERT ... RETURNING uint %d: %v", maxUint, err)
+		}
+		if inserted != "18446744073709551615" {
+			t.Errorf("INSERT ... RETURNING uint %d returned %q, want 18446744073709551615", maxUint, inserted)
+		}
+		wantMaxRows, wantTotal = 2, 4
+	} else {
+		t.Logf("uint is 32 bits wide here, so every uint fits in int64")
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE v = $1", uint64(math.MaxUint64)).Scan(&count); err != nil {
+		t.Fatalf("SELECT count(*) WHERE v = uint64 max: %v", err)
+	}
+	if count != wantMaxRows {
+		t.Errorf("count of rows holding the maximum uint64 = %d, want %d", count, wantMaxRows)
+	}
+
+	// The value is in range for numeric but not for bigint. The server must
+	// report the range error, not database/sql's "high bit set" conversion
+	// error, which would mean the argument never left the client.
+	_, err = db.ExecContext(ctx, "INSERT INTO "+table+" (b) VALUES ($1)", uint64(math.MaxUint64))
+	if err == nil {
+		t.Fatal("INSERT of uint64 max into bigint succeeded, want a server range error")
+	}
+	var serverErr *Error
+	if !errors.As(err, &serverErr) {
+		t.Fatalf("INSERT of uint64 max into bigint = %v, want a server error rather than a client-side conversion error", err)
+	}
+	if serverErr.Code != "22003" {
+		t.Errorf("INSERT of uint64 max into bigint SQLSTATE = %q, want 22003 (numeric value out of range)", serverErr.Code)
+	}
+
+	// The failed statement must leave the session usable.
+	var total int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&total); err != nil {
+		t.Fatalf("SELECT count(*) after the rejected bigint insert: %v", err)
+	}
+	if total != wantTotal {
+		t.Errorf("row count after the rejected bigint insert = %d, want %d", total, wantTotal)
 	}
 }

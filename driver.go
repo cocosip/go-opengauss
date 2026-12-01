@@ -45,6 +45,8 @@ var (
 	_ driver.Stmt               = (*stmt)(nil)
 	_ driver.StmtExecContext    = (*stmt)(nil)
 	_ driver.StmtQueryContext   = (*stmt)(nil)
+	_ driver.NamedValueChecker  = (*stmt)(nil)
+	_ driver.NamedValueChecker  = (*conn)(nil)
 	_ driver.Tx                 = (*tx)(nil)
 	_ driver.Rows               = (*rows)(nil)
 )

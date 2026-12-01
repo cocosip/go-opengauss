@@ -279,6 +279,44 @@ func encodeTextValue(value driver.Value) ([]byte, error) {
 	}
 }
 
+// CheckNamedValue implements driver.NamedValueChecker. database/sql consults the
+// statement's checker first and only falls back to the connection's, so both
+// types implement it: the same arguments must be accepted by a prepared
+// statement and by a statement executed directly on the connection.
+func (c *conn) CheckNamedValue(arg *driver.NamedValue) error { return checkNamedValue(arg) }
+
+// CheckNamedValue implements driver.NamedValueChecker for prepared statements;
+// see (*conn).CheckNamedValue.
+func (s *stmt) CheckNamedValue(arg *driver.NamedValue) error { return checkNamedValue(arg) }
+
+// checkNamedValue converts an unsigned integer to one of the values the text
+// protocol can carry. database/sql's default converter rejects a uint64 whose
+// high bit is set, which would block every ORM write of a value above
+// math.MaxInt64. Such a value is sent as decimal text: parameters are text, so
+// the server parses it as numeric and nothing is truncated or routed through
+// float64. Every other type returns driver.ErrSkip, which leaves the existing
+// conversion path unchanged.
+func checkNamedValue(arg *driver.NamedValue) error {
+	switch v := arg.Value.(type) {
+	case uint64:
+		if v <= math.MaxInt64 {
+			arg.Value = int64(v)
+			return nil
+		}
+		arg.Value = strconv.FormatUint(v, 10)
+		return nil
+	case uint:
+		if uint64(v) <= math.MaxInt64 {
+			arg.Value = int64(v)
+			return nil
+		}
+		arg.Value = strconv.FormatUint(uint64(v), 10)
+		return nil
+	default:
+		return driver.ErrSkip
+	}
+}
+
 func (c *conn) readExecResult() (string, error) {
 	var tag string
 	for {
