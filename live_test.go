@@ -1345,8 +1345,13 @@ func TestLiveCancellation(t *testing.T) {
 	if err == nil {
 		t.Fatal("pg_sleep completed without a cancellation")
 	}
-	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancellation error = %v, want context deadline or cancellation", err)
+	// A CancelRequest is sent as soon as the context expires, and the server's
+	// answer (query_canceled) can reach the driver before the client-side
+	// deadline check does; both prove that the cancellation took effect.
+	var serverErr *Error
+	serverCancelled := errors.As(err, &serverErr) && serverErr.Code == "57014"
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) && !serverCancelled {
+		t.Fatalf("cancellation error = %v, want context deadline, cancellation or SQLSTATE 57014", err)
 	}
 	pingCtx, pingCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer pingCancel()
