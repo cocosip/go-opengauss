@@ -11,9 +11,10 @@
 //	db, err := sql.Open("opengauss", "host=127.0.0.1 port=5432 user=app password=secret dbname=app")
 //
 // Applications that need to resolve configuration before the first connection
-// can build a Connector with NewConnector and hand it to sql.OpenDB, or call
+// can build a Connector with NewConnector and hand it to sql.OpenDB, call
 // ParseDSN to validate the same DSN and inspect the resolved settings without
-// creating a Connector.
+// creating a Connector, or pass a Config to NewConnectorFromConfig when the
+// settings already exist as a struct.
 //
 // # Startup parameters
 //

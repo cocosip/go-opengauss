@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"net"
+	"strconv"
 )
 
 // DialFunc opens the network connection to one target. network is "tcp" or
@@ -42,6 +43,32 @@ func ParseDSN(dsn string) (*Config, error) {
 	return connector.config, nil
 }
 
+// NewConnectorFromConfig builds a Connector from settings the application already
+// holds, so structured configuration does not have to be rendered into a DSN
+// first. It applies the same defaults and cross-field checks as the DSN parser —
+// a missing user, an unsupported sslmode, target_session_attrs or vector_types,
+// a half-specified certificate pair, an invalid target, a negative
+// connect_timeout or a NUL byte are rejected here — and loads local TLS material
+// exactly as NewConnector does.
+//
+// Targets is authoritative when it is non-empty and Host and Port are derived
+// from Targets[0]; otherwise Host and Port (default localhost:5432) are expanded
+// into Targets. A Config returned by ParseDSN can be adjusted and passed back,
+// because its unexported parser state travels with the value. A non-empty
+// Password applies to every target, as a non-empty password parameter does. A
+// custom dialer is not part of the Config; use NewConnectorWithDialer for that.
+func NewConnectorFromConfig(cfg Config) (*Connector, error) {
+	port := ""
+	portSet := cfg.Port != 0
+	if portSet {
+		port = strconv.Itoa(cfg.Port)
+	}
+	if err := cfg.normalize(cfg.Host, cfg.Host != "", port, portSet, ""); err != nil {
+		return nil, err
+	}
+	return buildConnector(&cfg)
+}
+
 // NewConnectorWithDialer is NewConnector with a custom DialFunc. A nil dial
 // means net.Dialer. The dialer receives the target network and address for
 // every attempt, including TLS fallbacks and later targets.
@@ -55,6 +82,13 @@ func newConnector(dsn string, dial DialFunc) (*Connector, error) {
 		return nil, err
 	}
 	config.dialFunc = dial
+	return buildConnector(config)
+}
+
+// buildConnector resolves the local TLS material and returns the Connector that
+// owns cfg. Every constructor ends here, so a broken certificate fails
+// construction instead of silently changing the negotiated policy.
+func buildConnector(config *Config) (*Connector, error) {
 	if config.SSLMode != SSLModeDisable {
 		tlsConfig, err := config.buildTLSConfig()
 		if err != nil {

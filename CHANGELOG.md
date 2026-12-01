@@ -42,6 +42,17 @@ github.com/cocosip/go-opengauss@<version>`.
   URL forms, the service file, the environment, the passfile and local TLS
   material — and returns the resolved settings without opening a connection, so
   configuration can be validated and inspected before a pool exists.
+- `NewConnectorFromConfig` builds a Connector from a `Config` without rendering
+  a DSN. It applies the same defaults and cross-field checks as `ParseDSN` — a
+  missing user, an unsupported `sslmode`, `target_session_attrs` or
+  `vector_types`, a half-specified certificate pair, an invalid target, a
+  negative `connect_timeout` or a NUL byte are rejected at construction — and
+  loads local TLS material as `NewConnector` does. `Targets` is authoritative
+  when set; otherwise `Host` and `Port` (default localhost:5432) are expanded
+  into targets. Covered by `TestNewConnectorFromConfig`,
+  `TestNewConnectorFromConfigRejectsInvalidSettings`,
+  `TestNewConnectorFromConfigFromParseDSN` and
+  `TestNewConnectorFromConfigConnects`.
 - README section "Value mapping": the `[]byte`-is-text rule for `bytea`, the
   text representation of `numeric`/JSON/UUID/interval/vector results, the
   unsupported `LastInsertId` and the generated-key route, and the `uint64`

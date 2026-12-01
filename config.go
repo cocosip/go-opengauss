@@ -605,17 +605,63 @@ func newConfig(values map[string]string) (*Config, error) {
 			return nil, fmt.Errorf("opengauss: unsupported connection parameter %q: it is not implemented yet and is rejected instead of being ignored", key)
 		}
 	}
-	if cfg.User == "" {
-		return nil, errors.New("opengauss: missing the required user parameter: set user in the DSN, PGUSER in the environment or a service file")
-	}
-	targets, err := parseTargets(values["host"], presence(values, "host"), values["port"], presence(values, "port"))
-	if err != nil {
+	if err := cfg.normalize(values["host"], presence(values, "host"), values["port"], presence(values, "port"), fallbackApplicationName); err != nil {
 		return nil, err
 	}
-	cfg.Targets = targets
-	cfg.Host, cfg.Port = targets[0].Host, targets[0].Port
+	return cfg, nil
+}
+
+// normalize applies the defaults and cross-field checks that the DSN parser and
+// NewConnectorFromConfig share. hostValue, hostSet, portValue and portSet carry
+// the DSN's presence semantics, which distinguish an omitted host from an
+// explicitly empty one. A Config that already carries Targets keeps them: they
+// are validated instead of being rebuilt from host and port.
+func (cfg *Config) normalize(hostValue string, hostSet bool, portValue string, portSet bool, fallbackApplicationName string) error {
+	if cfg.SSLMode == "" {
+		cfg.SSLMode = SSLModePrefer
+	}
+	if cfg.VectorTypes == "" {
+		cfg.VectorTypes = VectorTypesOff
+	}
+	if err := cfg.checkTextFields(); err != nil {
+		return err
+	}
+	if cfg.User == "" {
+		return errors.New("opengauss: missing the required user parameter: set user in the DSN, PGUSER in the environment or a service file")
+	}
+	if !cfg.SSLMode.valid() && !hasRegisteredTLSConfig(string(cfg.SSLMode)) {
+		return fmt.Errorf("opengauss: unsupported sslmode %q: use disable, allow, prefer, require, verify-ca, verify-full or a name registered with RegisterTLSConfig", cfg.SSLMode)
+	}
+	if cfg.TargetSessionAttrs != "" && !cfg.TargetSessionAttrs.valid() {
+		return fmt.Errorf("opengauss: unsupported target_session_attrs %q: use any, read-write, read-only, primary, standby or prefer-standby", cfg.TargetSessionAttrs)
+	}
+	if !cfg.VectorTypes.valid() {
+		return fmt.Errorf("opengauss: unsupported vector_types %q: use off or auto", cfg.VectorTypes)
+	}
+	if cfg.ConnectTimeout < 0 {
+		return errors.New("opengauss: connect_timeout must not be negative")
+	}
+	if len(cfg.Targets) == 0 {
+		targets, err := parseTargets(hostValue, hostSet, portValue, portSet)
+		if err != nil {
+			return err
+		}
+		cfg.Targets = targets
+	}
+	for i, target := range cfg.Targets {
+		if target.Host == "" {
+			return fmt.Errorf("opengauss: target %d has an empty host", i+1)
+		}
+		if strings.ContainsAny(target.Host, " \t\n\r\v\f") {
+			return fmt.Errorf("opengauss: target %d host %q contains whitespace", i+1, target.Host)
+		}
+		if target.Port < 1 || target.Port > 65535 {
+			return fmt.Errorf("opengauss: target %d port %d is outside 1-65535", i+1, target.Port)
+		}
+	}
+	cfg.Host, cfg.Port = cfg.Targets[0].Host, cfg.Targets[0].Port
 	if (cfg.SSLClientCert == "") != (cfg.SSLClientKey == "") && cfg.SSLMode != SSLModeDisable {
-		return nil, errors.New("opengauss: sslcert and sslkey must be specified together")
+		return errors.New("opengauss: sslcert and sslkey must be specified together")
 	}
 	if cfg.Database == "" {
 		cfg.Database = cfg.User
@@ -625,7 +671,44 @@ func newConfig(values map[string]string) (*Config, error) {
 	if cfg.ApplicationName == "" {
 		cfg.ApplicationName = fallbackApplicationName
 	}
-	return cfg, nil
+	// A password the application supplied applies to every target. The DSN
+	// parser records the same state; a password that a passfile supplied leaves
+	// the per-target lookup in place.
+	if cfg.Password != "" && cfg.passfile == "" {
+		cfg.passwordSet = true
+	}
+	return nil
+}
+
+// checkTextFields rejects a NUL byte in a setting that is sent to the server, as
+// the DSN parser does for every parameter value.
+func (cfg *Config) checkTextFields() error {
+	fields := []struct {
+		name  string
+		value string
+	}{
+		{"user", cfg.User},
+		{"password", cfg.Password},
+		{"dbname", cfg.Database},
+		{"application_name", cfg.ApplicationName},
+		{"options", cfg.Options},
+		{"krbsrvname", cfg.KrbSrvname},
+		{"krbspn", cfg.KrbSpn},
+		{"sslrootcert", cfg.SSLRootCert},
+		{"sslcert", cfg.SSLClientCert},
+		{"sslkey", cfg.SSLClientKey},
+	}
+	for _, field := range fields {
+		if strings.IndexByte(field.value, 0) >= 0 {
+			return fmt.Errorf("opengauss: connection parameter %q contains a NUL byte", field.name)
+		}
+	}
+	for i, target := range cfg.Targets {
+		if strings.IndexByte(target.Host, 0) >= 0 {
+			return fmt.Errorf("opengauss: target %d host contains a NUL byte", i+1)
+		}
+	}
+	return nil
 }
 
 // presence reports whether values contains key, which distinguishes an

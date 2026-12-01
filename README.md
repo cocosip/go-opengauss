@@ -84,6 +84,25 @@ if err != nil {
 log.Printf("connecting as %s to %s", cfg.User, cfg.Database)
 ```
 
+When the settings already exist as a struct, `NewConnectorFromConfig` builds the
+Connector without rendering a DSN. It applies the same defaults and checks as
+`ParseDSN`, and loads local TLS material the same way as `NewConnector`:
+
+```go
+connector, err := opengauss.NewConnectorFromConfig(opengauss.Config{
+	Host:     "127.0.0.1",
+	Port:     5432,
+	User:     "app",
+	Password: "secret",
+	Database: "app",
+	SSLMode:  opengauss.SSLModeDisable,
+})
+if err != nil {
+	return err
+}
+db := sql.OpenDB(connector)
+```
+
 ## Configuration
 
 Both libpq keyword/value DSNs and PostgreSQL-style URLs are accepted.
