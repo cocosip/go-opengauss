@@ -11,7 +11,9 @@
 //	db, err := sql.Open("opengauss", "host=127.0.0.1 port=5432 user=app password=secret dbname=app")
 //
 // Applications that need to resolve configuration before the first connection
-// can build a Connector with NewConnector and hand it to sql.OpenDB.
+// can build a Connector with NewConnector and hand it to sql.OpenDB, or call
+// ParseDSN to validate the same DSN and inspect the resolved settings without
+// creating a Connector.
 //
 // # Startup parameters
 //
@@ -80,9 +82,12 @@
 // A parameter is converted to text as follows: string and []byte pass through
 // unchanged, int64 and float64 use their decimal form, bool becomes 1 or 0,
 // time.Time uses an ISO timestamp with its zone offset, and nil is SQL NULL. A
-// []byte parameter therefore carries text, not a binary value: send a bytea
-// column as []byte holding "\x" followed by hex digits, or as a string in the
-// legacy escape form.
+// uint64 or uint argument becomes an int64 when it fits and otherwise its
+// decimal text, so a value above math.MaxInt64 reaches a numeric column instead
+// of failing in database/sql's parameter converter; a bigint column still
+// rejects it with the server's range error. A []byte parameter therefore carries
+// text, not a binary value: send a bytea column as []byte holding "\x" followed
+// by hex digits, or as a string in the legacy escape form.
 //
 // Results are decoded by the type OID reported for each column: bool becomes
 // bool, int2/int4/int8/oid become int64, float4/float8 become float64 (NaN and
@@ -98,7 +103,9 @@
 // column, and the precision and scale of a numeric column, both taken from the
 // type modifier in the result description. A negative numeric scale, which
 // A-compatibility mode on 6.0 and later can declare, is preserved. Nullability
-// is not looked up in the catalog, so it stays unknown.
+// is not looked up in the catalog, so it stays unknown: reporting it would add a
+// per-statement catalog query, and an ORM reads information_schema.columns or
+// pg_attribute itself.
 //
 // # Multiple statements
 //

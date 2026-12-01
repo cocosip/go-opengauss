@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -35,6 +36,41 @@ func TestParseConfigUnixSocket(t *testing.T) {
 	}
 	if want := filepath.Join("/tmp", ".s.PGSQL.6432"); cfg.Targets[0].dialAddress() != want {
 		t.Errorf("dial address = %q, want %q", cfg.Targets[0].dialAddress(), want)
+	}
+}
+
+// TestParseDSN checks the exported way to resolve configuration up front: it
+// reports the settings a Connector would use, applies the same defaults and
+// rejects the same DSNs, all without opening a connection.
+func TestParseDSN(t *testing.T) {
+	clearPGEnvironment(t)
+
+	cfg, err := ParseDSN("host=db1,db2 port=5433 user=alice password=secret dbname=app sslmode=disable connect_timeout=7")
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	if cfg.User != "alice" || cfg.Database != "app" || cfg.Password != "secret" {
+		t.Errorf("settings = user %q database %q password %q, want alice/app/secret", cfg.User, cfg.Database, cfg.Password)
+	}
+	if cfg.SSLMode != SSLModeDisable {
+		t.Errorf("sslmode = %q, want disable", cfg.SSLMode)
+	}
+	if cfg.ConnectTimeout != 7*time.Second {
+		t.Errorf("connect_timeout = %v, want 7s", cfg.ConnectTimeout)
+	}
+	if want := []Target{{Host: "db1", Port: 5433}, {Host: "db2", Port: 5433}}; !reflect.DeepEqual(cfg.Targets, want) {
+		t.Errorf("targets = %v, want %v", cfg.Targets, want)
+	}
+
+	// Validation is the DSN parser's: the driver still rejects a parameter it
+	// does not implement and an sslmode it does not know.
+	if _, err := ParseDSN("host=127.0.0.1 user=alice unknown_option=1"); err == nil ||
+		!strings.Contains(err.Error(), "unsupported connection parameter") {
+		t.Errorf("ParseDSN(unknown key) = %v, want an unsupported parameter error", err)
+	}
+	if _, err := ParseDSN("host=127.0.0.1 user=alice sslmode=bogus"); err == nil ||
+		!strings.Contains(err.Error(), "unsupported sslmode") {
+		t.Errorf("ParseDSN(unknown sslmode) = %v, want an unsupported sslmode error", err)
 	}
 }
 

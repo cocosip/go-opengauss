@@ -27,6 +27,21 @@ func NewConnector(dsn string) (*Connector, error) {
 	return newConnector(dsn, nil)
 }
 
+// ParseDSN resolves dsn exactly as NewConnector does — the keyword/value and
+// URL forms, the service file, the environment and the passfile — and returns
+// the resolved settings without opening a connection. An application that holds
+// its own settings can validate them and inspect the effective defaults before a
+// pool exists, instead of discovering a configuration error on the first
+// connection attempt. Local TLS material is loaded and validated here, so a
+// broken sslrootcert fails ParseDSN as it fails NewConnector.
+func ParseDSN(dsn string) (*Config, error) {
+	connector, err := NewConnector(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return connector.config, nil
+}
+
 // NewConnectorWithDialer is NewConnector with a custom DialFunc. A nil dial
 // means net.Dialer. The dialer receives the target network and address for
 // every attempt, including TLS fallbacks and later targets.
