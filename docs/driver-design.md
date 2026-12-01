@@ -1,6 +1,6 @@
 # openGauss Go driver design
 
-Design baseline: 2026-11-24. An application imports one module, supplies its connection settings, and uses the same binary against multiple openGauss releases. The [feature matrix](feature-matrix.md) identifies the evidence for each version difference. The [development tracker](development-progress.md) records implementation and live acceptance separately.
+Design baseline: 2026-12-01 (`v0.1.0`). An application imports one module, supplies its connection settings, and uses the same binary against multiple openGauss releases. The [feature matrix](feature-matrix.md) identifies the evidence for each version difference. The [development tracker](development-progress.md) records implementation and live acceptance separately.
 
 ## Application contract
 
@@ -10,7 +10,7 @@ Design baseline: 2026-11-24. An application imports one module, supplies its con
 | Entry points | Package and registered driver name `opengauss`. Support a blank import with `sql.Open` and an explicit Connector with `sql.OpenDB`. |
 | Configuration | Accept libpq-style keyword/value DSNs and PostgreSQL-style URLs, positional parameters and SQLSTATE. The caller selects endpoints, TLS policy and desired role. The driver determines server capabilities. |
 | Migration | Existing standard-library callers using the opengauss name can keep their calls. The upstream package also registers mogdb. Callers of that alias must change the name. Loading both drivers under the same name would cause duplicate registration. Compare signatures for Array, CopyIn, Listener, GSS and vector helpers before promising source compatibility. |
-| Endpoints | Start with the native openGauss wire protocol. B-compatible databases, MySQL wire listeners and oGRAC have separate acceptance criteria. The oGRAC release notes list JDBC and ODBC, and its architecture page also lists the oGRAC C driver. The F13 investigation and its decisions are recorded in [protocol-research.md](protocol-research.md). |
+| Endpoints | Start with the native openGauss wire protocol. B-compatible databases, MySQL wire listeners and oGRAC have separate acceptance criteria. The oGRAC release notes list JDBC and ODBC, and its architecture page also lists the oGRAC C driver. The F13 investigation and its decisions are recorded in [the feature matrix](feature-matrix.md#protocol-and-edition-research-f13). |
 | SQL | Pass application SQL, parameters and server errors through. Indexes, installed extensions and server syntax determine what the database can execute. |
 
 ```go
@@ -46,7 +46,7 @@ Dependencies point inward only: the root imports the internal packages, `interna
 
 The proposed initial surface is `sql.Open("opengauss", dsn)` and `opengauss.NewConnector(dsn string) (*Connector, error)` followed by `sql.OpenDB(connector)`. Both entry points use the same parser and connection state machine. Connector creation may resolve local configuration files but must not contact the database. Syntax and local configuration errors can surface at construction. Dial, TLS, authentication and session errors surface at the first operation requiring a connection, including PingContext. A connector can open multiple physical connections concurrently. Only immutable settings are shared.
 
-For the first milestone, accept `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `sslrootcert` and `connect_timeout` for a single TCP endpoint. Support keyword/value syntax and a single-host URL. Keep explicit settings authoritative. Exercise verify-full first and preserve the DNS name for certificate verification. The compatibility target for omitted sslmode is upstream's prefer. Until a requested mode or DSN option is implemented, reject it explicitly instead of silently ignoring it or selecting a weaker mode. Complete service/passfile, multi-host and the remaining F01 cases before marking F01 complete.
+The connector accepts keyword/value and URL syntax for TCP and Unix-domain endpoints, including comma-separated host/port lists tried in order. `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `sslrootcert` and `connect_timeout` are the baseline settings; the TLS, service/passfile, `application_name` and `options` settings documented in the README are implemented on the same parser. Keep explicit settings authoritative. Exercise verify-full first and preserve the DNS name for certificate verification. The compatibility target for omitted sslmode is upstream's prefer. Until a requested mode or DSN option is implemented, reject it explicitly instead of silently ignoring it or selecting a weaker mode. F01 remains open only for live TLS evidence.
 
 The notification helper keeps the upstream names (`NewListener`, `Listen`, `Unlisten`, `Notify`, `Ping`, `NotificationChannel`, `Notification` with `PID`, `Channel` and `Extra`) so a migrating caller needs no signature change. It differs deliberately where upstream is unsafe or ambiguous: a command fails while the listener is reconnecting instead of queueing silently, the notice handler belongs to the listener session instead of a process-wide variable, and the upstream `ListenerConn` type is not provided. Applications that depended on those details must be adapted; the [tracker](development-progress.md) records the decision with F09.
 
@@ -127,4 +127,4 @@ One binary targets openGauss 5.x, 6.x and 7.x. There is no version switch in the
 
 ## Release evidence
 
-Run one driver binary against each target build. Start with 7.0.0 LTS, 6.0.6, 6.0.0 and 5.0.x, then cover the historical and RC lines. Record edition, compatibility mode, plugins, native port, topology, TLS and thread-pool settings. Publish support only for measured build/feature combinations. Future releases use the basic protocol path and acquire specific rules when official changes and reproducible server behavior justify them.
+`v0.1.0` records openGauss 7.0.0 in the A and B compatibility modes. Before expanding the support claim, run the same driver binary against 6.0.6, 6.0.0 and 5.0.x, then cover the historical and RC lines. Record edition, compatibility mode, plugins, native port, topology, TLS and thread-pool settings. Publish support only for measured build/feature combinations. Future releases use the basic protocol path and acquire specific rules when official changes and reproducible server behavior justify them.

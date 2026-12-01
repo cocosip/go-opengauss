@@ -2,11 +2,27 @@
 
 This runbook provisions a disposable openGauss endpoint and records the live
 evidence that [development-progress.md](development-progress.md) requires. It
-was executed on 2026-12-01 against openGauss 7.0.0 B-mode and A-mode databases
+was executed for `v0.1.0` on 2026-12-01 against openGauss 7.0.0 B-mode and A-mode databases
 with `sslmode=disable`; the Docker recipe below is kept for a clean endpoint.
 TLS is excluded from that environment. The commands follow the official 7.0
 container guide and must be adjusted to the build you actually run. Anything not
 observed on a real server stays unchecked in the tracker.
+
+## Minimum acceptance
+
+`TestLiveFirstMilestone` is the smallest gate for a new endpoint and covers the
+original first-run plan: `NewConnector`/`sql.OpenDB`, `PingContext` under a
+deadline, `SELECT version()` plus `DetectServerVersion`, a bound integer, a
+temporary table on a pinned `sql.Conn`, a rolled-back transaction and a reused
+session. The full live suite also exercises `sql.Open("opengauss", dsn)`;
+rejected-login handling is covered by the offline startup tests. Run the gate
+first with `-run '^TestLiveFirstMilestone$'`; the full suite below is the
+release gate.
+
+The scripted-peer tests in the ordinary `go test ./...` run cover wire cases a
+live server cannot force reliably, such as truncated frames, unknown
+authentication methods, stalled startup and cancellation. They do not replace
+live evidence.
 
 ## 1. Prerequisites
 

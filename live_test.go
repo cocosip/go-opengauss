@@ -31,7 +31,7 @@ var liveRunStamp = time.Now().UnixNano() % 1_000_000
 // liveTableSeq numbers the tables a single run creates.
 var liveTableSeq atomic.Int32
 
-// TestLiveFirstMilestone runs the first-milestone acceptance steps against a
+// TestLiveFirstMilestone runs the minimum acceptance steps against a
 // real openGauss server. It is skipped unless OPENGAUSS_DSN is set, because a
 // live result cannot be produced offline. The DSN must point at a disposable
 // database whose account may create temporary tables.

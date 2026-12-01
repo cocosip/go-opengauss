@@ -244,11 +244,9 @@ OPENGAUSS_DSN="host=... user=... password=... dbname=..." go test -run '^TestLiv
 
 ## Documentation
 
-- [Driver design](docs/driver-design.md)
-- [Feature matrix](docs/feature-matrix.md)
-- [Development tracker](docs/development-progress.md)
-- [Protocol research](docs/protocol-research.md)
-- [First connection milestone](docs/first-milestone.md)
+- [Driver design and public contract](docs/driver-design.md)
+- [Feature matrix, live evidence and F13 research](docs/feature-matrix.md)
+- [Development tracker and release checks](docs/development-progress.md)
 - [Live acceptance runbook](docs/live-acceptance.md)
 
 ## License
