@@ -25,6 +25,12 @@ per-version evidence.
 go get github.com/cocosip/go-opengauss
 ```
 
+The module is public and recorded by `sum.golang.org`, so the default
+`GOSUMDB`, `GOPRIVATE` and `GOFLAGS` settings install it; no `GOSUMDB=off` or
+`GOPRIVATE=github.com/cocosip/*` workaround is needed. A first lookup of a
+brand-new tag can answer 404 for a few minutes while `sum.golang.org` records
+it; `v0.1.0` was reported that way and now verifies.
+
 ## Usage
 
 Register the driver with a blank import and open a database:
@@ -65,6 +71,18 @@ db := sql.OpenDB(connector)
 `NewConnector` validates local configuration and TLS material without
 contacting the server; dial, TLS, authentication and session errors surface on
 `PingContext` or the first statement.
+
+`ParseDSN` resolves the same DSN and returns the effective settings without
+creating a Connector, so configuration can be validated and inspected before a
+pool exists:
+
+```go
+cfg, err := opengauss.ParseDSN(dsn)
+if err != nil {
+	return err
+}
+log.Printf("connecting as %s to %s", cfg.User, cfg.Database)
+```
 
 ## Configuration
 
@@ -130,6 +148,22 @@ For a custom network path, use `NewConnectorWithDialer`; the dialer receives
 the target network (`tcp` or `unix`) and address for every connection attempt,
 including TLS fallbacks and later targets.
 
+## Value mapping
+
+Text is the only wire format the driver uses, so the Go type of a parameter
+decides how it is written and the declared type of a result column decides how
+its text is returned.
+
+| Value | Direction | Works | Fails |
+| --- | --- | --- | --- |
+| `[]byte` | parameter | `[]byte(`\x68656c6c6f`)` stores `hello` in a `bytea` column; a `string` in the legacy escape form works too | `[]byte{0x00, 0xff}` is sent as text, so the server rejects it with SQLSTATE 22021 (invalid byte sequence) |
+| `numeric`, `json`, `jsonb`, `uuid`, `interval`, `vector` | result | `SELECT 123.45::numeric` scans into `string` as `123.45`, `SELECT '{"a":1}'::jsonb` as its exact text | `SELECT 1.5::numeric` cannot scan into `int64`; decode JSON with `encoding/json` and parse `numeric` yourself before narrowing it |
+| generated key | result metadata | `INSERT ... RETURNING id` through `QueryRowContext` returns the key | `res.LastInsertId()` returns `opengauss: LastInsertId is not supported; use INSERT ... RETURNING` |
+| `uint64` above `math.MaxInt64` | parameter | a `numeric(20,0)` column stores `18446744073709551615` unchanged, and `WHERE v = $1` matches it | a `bigint` column rejects it with SQLSTATE 22003 (numeric value out of range) from the server, not with a client-side conversion error |
+
+A `uint64` or `uint` that fits in `int64` is still sent as an `int64`, and
+`string`, `[]byte`, `time.Time`, `bool` and `int64` behave as before.
+
 ## Server versions
 
 One binary targets openGauss 5.x, 6.x and 7.x. There is no version switch in the
@@ -168,7 +202,9 @@ the 7.x kernel types, which the catalog probe handles.
 - Values: text parameters and results. The driver decodes bool, integers,
   floats, bytea, date, timestamp and timestamptz; every other type, including
   numeric, JSON/JSONB, UUID, arrays, enums, domains and vectors, is returned
-  as the exact server text. `ColumnTypes` reports declared lengths, numeric
+  as the exact server text. A `uint64` or `uint` parameter above
+  `math.MaxInt64` is sent as its decimal text, so a `numeric(20,0)` column
+  accepts the full unsigned range. `ColumnTypes` reports declared lengths, numeric
   precision/scale when the server sends a type modifier, and the type name for
   the known scalar types, the array types (named after their element, such as
   `int4[]`) and the 7.x `vector`, `halfvec` and `sparsevec`, or a probed 6.x
@@ -222,7 +258,9 @@ the 7.x kernel types, which the catalog probe handles.
 - The driver registers only the `opengauss` name; the upstream `mogdb` alias
   is not registered.
 - `LastInsertId` is unsupported, and array/UUID/JSON values are not decoded
-  into Go types.
+  into Go types. `ColumnTypeNullable` stays unknown: reporting it needs a
+  `pg_attribute` lookup, and the driver does not add a catalog query to every
+  statement; an ORM reads `information_schema.columns` itself.
 
 ## Testing
 
