@@ -124,6 +124,16 @@ covers isolation and read-only options, `TestLiveCancellation` cancels a
 path functions plus identity and `ON CONFLICT` where the mode supports them. A
 skip is not a pass; keep the matching feature row open and record the reason.
 
+`TestLiveRuntimeParameters` opens a connection from `ParseDSN` with
+`RuntimeParams{"TimeZone":"UTC"}` and checks the session default,
+`TestLiveArrays` round-trips `bigint[]` and `text[]` parameters (quoting, a
+NULL array, a NULL element through `GenericArray` and an empty array), and
+`TestLiveByteaParameter` writes a raw `[]byte` to a `bytea` column, reads it
+back and checks the hex text a `[]byte` leaves in a `text` column. All three
+passed on 2026-12-02 against openGauss 7.0.0 build 2397a86f in B mode with the
+Dolphin plugin and `enable_thread_pool=off`; that run found the quoted-empty
+array element bug fixed in the array parser.
+
 ## 5. TLS verification (deferred)
 
 TLS work and live TLS evidence are deferred by the owner's decision; see

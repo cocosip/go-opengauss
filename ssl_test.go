@@ -6,6 +6,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -180,5 +183,32 @@ func TestInlineRootCertificate(t *testing.T) {
 	}
 	if tlsConfig.RootCAs == nil {
 		t.Error("RootCAs is nil, want the inline CA pool")
+	}
+}
+
+func TestSSLKeyFilePermissionsAreChecked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix file mode to check")
+	}
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "client.crt")
+	keyPath := filepath.Join(dir, "client.key")
+	if err := os.WriteFile(certPath, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, []byte("not a key"), 0o644); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+
+	cfg := &Config{SSLMode: SSLModeRequire, SSLClientCert: certPath, SSLClientKey: keyPath}
+	if _, err := cfg.buildTLSConfig(); err == nil || !strings.Contains(err.Error(), "insecure permissions") {
+		t.Fatalf("buildTLSConfig with a group-readable key error = %v, want insecure permissions", err)
+	}
+
+	if err := os.Chmod(keyPath, 0o600); err != nil {
+		t.Fatalf("chmod key: %v", err)
+	}
+	if _, err := cfg.buildTLSConfig(); err == nil || strings.Contains(err.Error(), "insecure permissions") {
+		t.Fatalf("buildTLSConfig with an owner-only key error = %v, want the certificate parse error", err)
 	}
 }

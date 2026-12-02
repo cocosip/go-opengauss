@@ -2,6 +2,7 @@ package opengauss
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -53,10 +54,24 @@ func TestEmptyDSNUsesEnvironment(t *testing.T) {
 	}
 }
 
-func TestEmptyDSNWithoutUserFails(t *testing.T) {
+func TestEmptyDSNUsesTheOSUser(t *testing.T) {
 	clearPGEnvironment(t)
-	if _, err := parseConfig(""); err == nil || !strings.Contains(err.Error(), "user") {
-		t.Fatalf("parseConfig(\"\") error = %v, want a missing-user error", err)
+	// A password keeps the passfile lookup out of an otherwise hermetic test.
+	t.Setenv("PGPASSWORD", "secret")
+	current, err := user.Current()
+	if err != nil || current.Username == "" {
+		t.Skipf("cannot read the OS user: %v", err)
+	}
+
+	cfg, err := parseConfig("")
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.User != current.Username {
+		t.Errorf("user = %q, want the OS user %q", cfg.User, current.Username)
+	}
+	if cfg.Database != current.Username {
+		t.Errorf("dbname = %q, want the user name %q", cfg.Database, current.Username)
 	}
 }
 

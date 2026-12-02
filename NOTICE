@@ -8,6 +8,10 @@ algorithm used by openGauss clients. Its behaviour and its test vector were
 verified against the openGauss-connector-go-pq reference client at revision
 1b2ca1e, which is distributed under the MIT license reproduced below.
 
+The array text format handled by array.go follows the array support of the same
+reference client: a quoted element with backslash escapes, an unquoted NULL, and
+the nested-brace encoding. Its MIT license is reproduced below as well.
+
 openGauss-connector-go-pq:
 
   Copyright (c) 2011-2013, 'pq' Contributors

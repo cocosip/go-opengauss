@@ -1570,3 +1570,185 @@ func TestLiveUint64Parameters(t *testing.T) {
 		t.Errorf("row count after the rejected bigint insert = %d, want %d", total, wantTotal)
 	}
 }
+
+// TestLiveRuntimeParameters checks that a startup runtime parameter reaches a
+// real server and takes effect as a session default. It is skipped unless
+// OPENGAUSS_DSN is set.
+func TestLiveRuntimeParameters(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	cfg.RuntimeParams = map[string]string{"TimeZone": "UTC"}
+	connector, err := NewConnectorFromConfig(*cfg)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	var zone string
+	if err := db.QueryRowContext(ctx, "SELECT current_setting('TimeZone')").Scan(&zone); err != nil {
+		t.Fatalf("SELECT current_setting('TimeZone'): %v", err)
+	}
+	if zone != "UTC" {
+		t.Errorf("TimeZone = %q, want UTC", zone)
+	}
+}
+
+// TestLiveArrays round-trips array parameters and results on a real server,
+// including quoting, a NULL array, a NULL element and an empty array. It is
+// skipped unless OPENGAUSS_DSN is set.
+func TestLiveArrays(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	pinned, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+
+	table := liveTableName("opengauss_live_array")
+	if _, err := pinned.ExecContext(ctx, "CREATE TEMPORARY TABLE "+table+" (id integer, ids bigint[], names text[])"); err != nil {
+		t.Fatalf("CREATE TEMPORARY TABLE: %v", err)
+	}
+
+	wantNames := []string{"a", "b,c", `d"e`, `f\g`, ""}
+	if _, err := pinned.ExecContext(ctx, "INSERT INTO "+table+" (id, ids, names) VALUES (1, $1, $2)",
+		Array([]int64{1, 2, 3}), Array(wantNames)); err != nil {
+		t.Fatalf("INSERT array row: %v", err)
+	}
+	if _, err := pinned.ExecContext(ctx, "INSERT INTO "+table+" (id, ids, names) VALUES (2, NULL, $1)",
+		Array([]string{"solo"})); err != nil {
+		t.Fatalf("INSERT NULL array: %v", err)
+	}
+	if _, err := pinned.ExecContext(ctx, "INSERT INTO "+table+" (id, ids) VALUES (3, '{1,NULL,3}')"); err != nil {
+		t.Fatalf("INSERT array with a NULL element: %v", err)
+	}
+
+	var (
+		ids   []int64
+		names []string
+	)
+	if err := pinned.QueryRowContext(ctx, "SELECT ids, names FROM "+table+" WHERE id = 1").Scan(Array(&ids), Array(&names)); err != nil {
+		t.Fatalf("scan array row: %v", err)
+	}
+	if want := []int64{1, 2, 3}; !reflect.DeepEqual(ids, want) {
+		t.Errorf("ids = %v, want %v", ids, want)
+	}
+	if !reflect.DeepEqual(names, wantNames) {
+		t.Errorf("names = %q, want %q", names, wantNames)
+	}
+
+	var nilIDs []int64
+	if err := pinned.QueryRowContext(ctx, "SELECT ids FROM "+table+" WHERE id = 2").Scan(Array(&nilIDs)); err != nil {
+		t.Fatalf("scan NULL array: %v", err)
+	}
+	if nilIDs != nil {
+		t.Errorf("NULL array = %v, want nil", nilIDs)
+	}
+
+	var nullable []sql.NullInt64
+	if err := pinned.QueryRowContext(ctx, "SELECT ids FROM "+table+" WHERE id = 3").Scan(Array(&nullable)); err != nil {
+		t.Fatalf("scan array with a NULL element: %v", err)
+	}
+	wantNullable := []sql.NullInt64{{Int64: 1, Valid: true}, {}, {Int64: 3, Valid: true}}
+	if !reflect.DeepEqual(nullable, wantNullable) {
+		t.Errorf("nullable array = %v, want %v", nullable, wantNullable)
+	}
+
+	var empty []int64
+	if err := pinned.QueryRowContext(ctx, "SELECT '{}'::bigint[]").Scan(Array(&empty)); err != nil {
+		t.Fatalf("scan empty array: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("empty array = %v, want a non-nil empty slice", empty)
+	}
+}
+
+// TestLiveByteaParameter writes a raw []byte parameter to a real bytea column
+// and reads it back, and checks that a []byte bound to a text column is stored
+// as its hex text. It is skipped unless OPENGAUSS_DSN is set.
+func TestLiveByteaParameter(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	pinned, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+
+	table := liveTableName("opengauss_live_bytea")
+	if _, err := pinned.ExecContext(ctx, "CREATE TEMPORARY TABLE "+table+" (id integer, payload bytea, label text)"); err != nil {
+		t.Fatalf("CREATE TEMPORARY TABLE: %v", err)
+	}
+
+	raw := []byte{0x00, 0x01, 0xff, 0xde, 0xad}
+	if _, err := pinned.ExecContext(ctx, "INSERT INTO "+table+" (id, payload, label) VALUES (1, $1, $2)", raw, "ok"); err != nil {
+		t.Fatalf("INSERT raw bytea: %v", err)
+	}
+	if _, err := pinned.ExecContext(ctx, "INSERT INTO "+table+" (id, payload) VALUES (2, $1)", []byte{}); err != nil {
+		t.Fatalf("INSERT empty bytea: %v", err)
+	}
+	if _, err := pinned.ExecContext(ctx, "INSERT INTO "+table+" (id, label) VALUES (3, $1)", raw); err != nil {
+		t.Fatalf("INSERT bytea into text: %v", err)
+	}
+
+	var (
+		payload []byte
+		label   string
+	)
+	if err := pinned.QueryRowContext(ctx, "SELECT payload, label FROM "+table+" WHERE id = 1").Scan(&payload, &label); err != nil {
+		t.Fatalf("scan raw bytea: %v", err)
+	}
+	if !bytes.Equal(payload, raw) {
+		t.Errorf("payload = %x, want %x", payload, raw)
+	}
+	if label != "ok" {
+		t.Errorf("label = %q, want ok", label)
+	}
+
+	var empty []byte
+	if err := pinned.QueryRowContext(ctx, "SELECT payload FROM "+table+" WHERE id = 2").Scan(&empty); err != nil {
+		t.Fatalf("scan empty bytea: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("empty bytea = %v, want a non-nil empty slice", empty)
+	}
+
+	if err := pinned.QueryRowContext(ctx, "SELECT label FROM "+table+" WHERE id = 3").Scan(&label); err != nil {
+		t.Fatalf("scan text from a []byte parameter: %v", err)
+	}
+	if want := `\x` + hex.EncodeToString(raw); label != want {
+		t.Errorf("text column = %q, want %q", label, want)
+	}
+}

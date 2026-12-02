@@ -62,11 +62,19 @@ func TestParseDSN(t *testing.T) {
 		t.Errorf("targets = %v, want %v", cfg.Targets, want)
 	}
 
-	// Validation is the DSN parser's: the driver still rejects a parameter it
-	// does not implement and an sslmode it does not know.
-	if _, err := ParseDSN("host=127.0.0.1 user=alice unknown_option=1"); err == nil ||
+	// A keyword the driver does not implement becomes a runtime parameter that
+	// the server validates at connection time, as in the upstream driver; a
+	// libpq-only connection keyword is still rejected locally.
+	cfg, err = ParseDSN("host=127.0.0.1 user=alice TimeZone=Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("ParseDSN(runtime parameter): %v", err)
+	}
+	if cfg.RuntimeParams["TimeZone"] != "Asia/Shanghai" {
+		t.Errorf("runtime parameters = %v, want TimeZone", cfg.RuntimeParams)
+	}
+	if _, err := ParseDSN("host=127.0.0.1 user=alice sslcrl=revoked.pem"); err == nil ||
 		!strings.Contains(err.Error(), "unsupported connection parameter") {
-		t.Errorf("ParseDSN(unknown key) = %v, want an unsupported parameter error", err)
+		t.Errorf("ParseDSN(sslcrl) = %v, want an unsupported parameter error", err)
 	}
 	if _, err := ParseDSN("host=127.0.0.1 user=alice sslmode=bogus"); err == nil ||
 		!strings.Contains(err.Error(), "unsupported sslmode") {
@@ -483,8 +491,8 @@ func TestParseConfigRejects(t *testing.T) {
 		dsn     string
 		wantSub string
 	}{
-		{"empty without environment", "", "user"},
-		{"missing user", "host=localhost", "user"},
+		// A DSN without a user now falls back to the OS user, as in libpq;
+		// TestEmptyDSNUsesTheOSUser covers that path.
 		{"port not a number", "user=alice port=abc", "port"},
 		{"port zero", "user=alice port=0", "port"},
 		{"port too large", "user=alice port=65536", "port"},

@@ -422,8 +422,8 @@ func TestNonASCIITextByteaAndNullRoundTrip(t *testing.T) {
 			s.fail("text parameter = %q", args[0].text)
 			return
 		}
-		if !bytes.Equal([]byte(args[1].text), raw) {
-			s.fail("bytea parameter = %x", args[1].text)
+		if args[1].text != `\x`+hex.EncodeToString(raw) {
+			s.fail("bytea parameter = %q, want the hex form", args[1].text)
 			return
 		}
 		if !args[2].isNull {

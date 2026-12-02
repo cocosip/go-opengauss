@@ -172,6 +172,9 @@ func TestNewConnectorFromConfigRejectsInvalidSettings(t *testing.T) {
 		{"target host with whitespace", Config{User: "alice", Targets: []Target{{Host: "db 1", Port: 5432}}}, "contains whitespace"},
 		{"negative connect timeout", Config{User: "alice", ConnectTimeout: -time.Second}, "must not be negative"},
 		{"NUL in user", Config{User: "ali\x00ce"}, "NUL byte"},
+		{"runtime parameter with a driver setting", Config{User: "alice", RuntimeParams: map[string]string{"client_encoding": "LATIN1"}}, "already set by the driver"},
+		{"runtime parameter with a NUL byte", Config{User: "alice", RuntimeParams: map[string]string{"TimeZone": "Asia/\x00"}}, "NUL byte"},
+		{"empty runtime parameter name", Config{User: "alice", RuntimeParams: map[string]string{"": "x"}}, "empty name"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,6 +182,28 @@ func TestNewConnectorFromConfigRejectsInvalidSettings(t *testing.T) {
 				t.Errorf("NewConnectorFromConfig error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestNewConnectorFromConfigCopiesRuntimeParams keeps a caller's map from
+// changing the settings of connections the Connector opens later.
+func TestNewConnectorFromConfigCopiesRuntimeParams(t *testing.T) {
+	params := map[string]string{"TimeZone": "Asia/Shanghai", "search_path": "app"}
+	connector, err := NewConnectorFromConfig(Config{
+		Host:          "127.0.0.1",
+		User:          "alice",
+		Password:      "secret",
+		RuntimeParams: params,
+	})
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig: %v", err)
+	}
+	if connector.config.RuntimeParams["TimeZone"] != "Asia/Shanghai" {
+		t.Errorf("RuntimeParams = %v, want the TimeZone entry", connector.config.RuntimeParams)
+	}
+	params["TimeZone"] = "UTC"
+	if connector.config.RuntimeParams["TimeZone"] != "Asia/Shanghai" {
+		t.Error("RuntimeParams map is aliased by the Connector")
 	}
 }
 

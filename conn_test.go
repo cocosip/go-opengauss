@@ -176,6 +176,30 @@ func TestStartupOmitsUnsetStartupParameters(t *testing.T) {
 	_ = raw.Close()
 }
 
+func TestRuntimeParametersReachTheStartupPacket(t *testing.T) {
+	clearPGEnvironment(t)
+	server := newFakeServer(t, func(s *fakeSession) {
+		s.completeStartup(func(params map[string]string) {
+			if value := params["TimeZone"]; value != "Asia/Shanghai" {
+				s.fail("startup TimeZone = %q, want Asia/Shanghai", value)
+			}
+			if value := params["search_path"]; value != "app" {
+				s.fail("startup search_path = %q, want app", value)
+			}
+		})
+	})
+
+	connector, err := NewConnector(testDSN(server, "TimeZone=Asia/Shanghai search_path=app"))
+	if err != nil {
+		t.Fatalf("NewConnector: %v", err)
+	}
+	raw, err := connector.Connect(testContext(t))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	_ = raw.Close()
+}
+
 func TestBoundIntegerParameter(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
@@ -2110,7 +2134,7 @@ func TestUnmappedTypesStayText(t *testing.T) {
 	}
 }
 
-func TestByteaParameterIsText(t *testing.T) {
+func TestByteaParameterUsesTheHexInputForm(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
 
@@ -2118,10 +2142,9 @@ func TestByteaParameterIsText(t *testing.T) {
 		if query != "SELECT $1::bytea" {
 			s.fail("query = %q", query)
 		}
-		// []byte carries text, so a bytea value must already be in the
-		// server's text representation and is sent untouched.
+		// A []byte parameter is a bytea value and is sent in the hex form.
 		if len(args) != 1 || args[0].text != `\x0001ff` {
-			s.fail("bound parameters = %+v, want the bytea text unchanged", args)
+			s.fail("bound parameters = %+v, want the bytea hex form", args)
 		}
 		s.sendParseComplete()
 		s.sendBindComplete()
@@ -2133,7 +2156,7 @@ func TestByteaParameterIsText(t *testing.T) {
 
 	db := openTestDB(t, testDSN(server, ""))
 	var got []byte
-	if err := db.QueryRowContext(testContext(t), "SELECT $1::bytea", []byte(`\x0001ff`)).Scan(&got); err != nil {
+	if err := db.QueryRowContext(testContext(t), "SELECT $1::bytea", []byte{0x00, 0x01, 0xff}).Scan(&got); err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
 	if !bytes.Equal(got, []byte{0x00, 0x01, 0xff}) {

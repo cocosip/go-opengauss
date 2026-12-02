@@ -19,10 +19,18 @@
 // # Startup parameters
 //
 // The startup packet sends user, database and client_encoding=UTF8. Two
+// settings are resolved before it is built: user comes from the DSN, the
+// service file, PGUSER or the OS user name, in that order (NewConnectorFromConfig
+// requires an explicit User), and database defaults to the user name. Two
 // optional libpq settings are supported: application_name, taken from the
 // application_name DSN key, the service file or PGAPPNAME (falling back to
 // fallback_application_name), and options, taken from the options key or
-// PGOPTIONS. A parameter is omitted when its resolved value is empty.
+// PGOPTIONS. A parameter is omitted when its resolved value is empty. Any
+// other DSN key is sent as a startup runtime parameter, such as TimeZone or
+// search_path, as the upstream driver's RuntimeParams does; the server
+// validates the name. The libpq connection keywords the server cannot accept
+// (sslcrl, gssencmode, client_encoding, the TCP keepalive settings) are
+// rejected locally.
 //
 // # Server version
 //
@@ -80,15 +88,14 @@
 // rejected at startup, and a runtime change marks the session unusable. A
 // session that never reports client_encoding is treated as UTF8. SQL_ASCII
 // sessions pass bytes through unchanged, so their text may not be valid UTF-8.
-// A parameter is converted to text as follows: string and []byte pass through
-// unchanged, int64 and float64 use their decimal form, bool becomes 1 or 0,
-// time.Time uses an ISO timestamp with its zone offset, and nil is SQL NULL. A
-// uint64 or uint argument becomes an int64 when it fits and otherwise its
-// decimal text, so a value above math.MaxInt64 reaches a numeric column instead
-// of failing in database/sql's parameter converter; a bigint column still
-// rejects it with the server's range error. A []byte parameter therefore carries
-// text, not a binary value: send a bytea column as []byte holding "\x" followed
-// by hex digits, or as a string in the legacy escape form.
+// A parameter is converted to text as follows: string passes through
+// unchanged, []byte is a bytea value sent in the "\x" hex form, int64 and
+// float64 use their decimal form, bool becomes 1 or 0, time.Time uses an ISO
+// timestamp with its zone offset, and nil is SQL NULL. A uint64 or uint
+// argument becomes an int64 when it fits and otherwise its decimal text, so a
+// value above math.MaxInt64 reaches a numeric column instead of failing in
+// database/sql's parameter converter; a bigint column still rejects it with the
+// server's range error. Use a string for a text parameter.
 //
 // Results are decoded by the type OID reported for each column: bool becomes
 // bool, int2/int4/int8/oid become int64, float4/float8 become float64 (NaN and
@@ -107,6 +114,22 @@
 // is not looked up in the catalog, so it stays unknown: reporting it would add a
 // per-statement catalog query, and an ORM reads information_schema.columns or
 // pg_attribute itself.
+//
+// # Arrays
+//
+// Array returns a driver.Valuer and sql.Scanner pair for a slice or array,
+// like lib/pq's pq.Array. Encoding accepts the typed slices ([]bool,
+// []float32, []float64, []int32, []int64, []string and [][]byte) and any
+// other slice or array through GenericArray; a multidimensional value is
+// written as nested braces. Scanning accepts one dimension: the typed slices
+// decode their own elements, and GenericArray accepts a slice whose element
+// type is a sql.Scanner (such as sql.NullInt64) or a primitive kind. A NULL
+// element is an error for the typed slices; use GenericArray with a nullable
+// element type when the server may return one. An element type implementing
+// ArrayDelimiter overrides the comma separator.
+//
+// A bare string or []byte scan of an array column still receives the server's
+// array text, and a multidimensional array is never decoded into a Go slice.
 //
 // # Multiple statements
 //

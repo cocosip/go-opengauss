@@ -313,9 +313,9 @@ func discardPooledSession(pinned *sql.Conn) {
 }
 
 // validateVectorQuery checks that query is one SELECT statement using a vector
-// operator. The inspection understands SQL quoting, line comments and block
-// comments; dollar-quoted bodies are not special-cased, which is a documented
-// limit of this helper.
+// operator. The inspection understands SQL quoting (including dollar-quoted
+// bodies), line comments and block comments. The server remains the final
+// authority on the statement itself.
 func validateVectorQuery(query string) error {
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
@@ -390,6 +390,12 @@ func inspectVectorQuery(query string) (statements int, hasOperator bool) {
 			i = skipQuoted(query, i, '\'')
 		case c == '"':
 			i = skipQuoted(query, i, '"')
+		case c == '$':
+			if end := skipDollarQuoted(query, i); end > i {
+				i = end
+			} else {
+				i++
+			}
 		case c == '-' && i+1 < n && query[i+1] == '-':
 			for i < n && query[i] != '\n' && query[i] != '\r' {
 				i++

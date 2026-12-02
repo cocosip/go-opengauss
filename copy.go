@@ -220,7 +220,8 @@ func matchKeyword(statement string, i int, word string) (int, bool) {
 func skipDollarQuoted(statement string, i int) int {
 	j := i + 1
 	if j < len(statement) && isTagStartByte(statement[j]) {
-		for j < len(statement) && isIdentifierByte(statement[j]) {
+		// A tag is an identifier without the '$' that ends it.
+		for j < len(statement) && isIdentifierByte(statement[j]) && statement[j] != '$' {
 			j++
 		}
 	}

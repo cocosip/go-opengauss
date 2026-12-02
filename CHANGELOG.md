@@ -6,6 +6,88 @@ github.com/cocosip/go-opengauss@<version>`.
 
 ## Unreleased
 
+### Added
+
+- **Arrays bind and scan through `Array`.** `Array` returns a `driver.Valuer`
+  and `sql.Scanner` pair, like lib/pq's `pq.Array`: encoding accepts `[]bool`,
+  `[]float32`, `[]float64`, `[]int32`, `[]int64`, `[]string`, `[][]byte` and any
+  other slice or array through `GenericArray`, a multidimensional value is
+  written as nested braces, and `ArrayDelimiter` overrides the comma. Scanning
+  accepts one dimension; `GenericArray` scans `sql.Scanner` element types such
+  as `sql.NullInt64` and primitive kinds. Covered by `array_test.go`, including
+  the `database/sql` parameter path against the scripted peer, and by
+  `TestLiveArrays`, which passed on 2026-12-02 against openGauss 7.0.0 build
+  2397a86f in B mode.
+- **`NewConnectorFromConfig` builds a Connector from a `Config`** without
+  rendering a DSN. It applies the same defaults and cross-field checks as
+  `ParseDSN` — a missing user, an unsupported `sslmode`, `target_session_attrs`
+  or `vector_types`, a half-specified certificate pair, an invalid target, a
+  negative `connect_timeout` or a NUL byte are rejected at construction — and
+  loads local TLS material as `NewConnector` does. `Targets` is authoritative
+  when set; otherwise `Host` and `Port` (default localhost:5432) are expanded
+  into targets. Covered by `TestNewConnectorFromConfig`,
+  `TestNewConnectorFromConfigRejectsInvalidSettings`,
+  `TestNewConnectorFromConfigFromParseDSN` and
+  `TestNewConnectorFromConfigConnects`. This function is not part of `v0.1.1`
+  or `v0.1.2`; it ships with the next release.
+- **A DSN without `user` uses the OS user name**, as libpq and the upstream
+  driver do, and the passfile is matched against that name.
+  `NewConnectorFromConfig` still requires an explicit `User`. Covered by
+  `TestEmptyDSNUsesTheOSUser`.
+- **A `sslkey` file readable by group or others is rejected on Unix** when the
+  Connector is built, as libpq does; Windows has no equivalent file mode.
+  Covered by `TestSSLKeyFilePermissionsAreChecked` (skipped on Windows).
+- **A DSN key that is not a connection setting is sent as a startup runtime
+  parameter**, as the upstream driver's `RuntimeParams` does, so a migrated DSN
+  with `TimeZone` or `search_path` works and the server validates the name. The
+  libpq connection keywords that the server cannot accept (`sslcrl`,
+  `gssencmode`, `client_encoding`, the TCP keepalive settings and the rest of
+  the recorded list) are still rejected locally, as is a key the driver already
+  sets (`user`, `password`, `database`, `options`, ...). `Config.RuntimeParams`
+  exposes the same setting to `NewConnectorFromConfig`, and the map is copied
+  so a caller cannot change later connections. Covered by
+  `TestRuntimeParametersReachTheStartupPacket`, `TestParseDSN`,
+  `TestNewConnectorFromConfigCopiesRuntimeParams` and three rejection cases in
+  `TestNewConnectorFromConfigRejectsInvalidSettings`; `TestLiveRuntimeParameters`
+  passed on 2026-12-02 against openGauss 7.0.0 build 2397a86f in B mode.
+
+### Changed
+
+- **A `[]byte` parameter is now a bytea value** and is written in the `\x` hex
+  form, matching lib/pq, pgx and the upstream driver, so `INSERT INTO t (b)
+  VALUES ($1)` with a `[]byte` stores the raw bytes instead of failing with
+  SQLSTATE 22021. A text parameter must be a `string`. This reverses the
+  documented `[]byte`-is-text rule of `v0.1.1` and is a breaking change for a
+  caller that wrote the hex text by hand. Covered by
+  `TestByteaParameterUsesTheHexInputForm` and
+  `TestNonASCIITextByteaAndNullRoundTrip`; a binary `COPY` row still takes the
+  raw bytes, while a text or CSV row writes the hex form like a parameter.
+  `TestLiveByteaParameter` passed on 2026-12-02 against openGauss 7.0.0 build
+  2397a86f in B mode, including a raw round trip, an empty bytea and the hex
+  text in a text column.
+- README value mapping and the package documentation describe array binding and
+  scanning, the `[]byte` bytea rule, runtime parameters, the OS-user default and
+  the key-file check. The feature matrix gains an upstream parity table that
+  records which capabilities the reference client has, and why the remaining
+  ones are absent here.
+
+### Fixed
+
+- A quoted empty element in an array result is an empty string instead of NULL,
+  so `{"","a"}` scans into `StringArray{"", "a"}`; found by the live array round
+  trip. Covered by `TestTypedArrayScan`.
+- `ExecuteMultiSearch`'s local query check now skips dollar-quoted bodies, so a
+  vector operator or a comment marker inside `$$...$$` or `$tag$...$tag$` no
+  longer changes the statement count or the operator detection. The server's
+  Parse remains the final authority. Covered by `TestValidateVectorQuery`; the
+  shared dollar-quote scanner now handles a tagged quote in `COPY` detection
+  too.
+
+## v0.1.2 — 2026-12-02
+
+Tagged from the commit that records the 2026-12-02 openGauss 7.0.0 B-mode live
+pass of the fifteen `TestLive` cases.
+
 ### Fixed
 
 - `ExecuteMultiSearch` accepts a `uint64` or `uint` session parameter above
@@ -42,17 +124,6 @@ github.com/cocosip/go-opengauss@<version>`.
   URL forms, the service file, the environment, the passfile and local TLS
   material — and returns the resolved settings without opening a connection, so
   configuration can be validated and inspected before a pool exists.
-- `NewConnectorFromConfig` builds a Connector from a `Config` without rendering
-  a DSN. It applies the same defaults and cross-field checks as `ParseDSN` — a
-  missing user, an unsupported `sslmode`, `target_session_attrs` or
-  `vector_types`, a half-specified certificate pair, an invalid target, a
-  negative `connect_timeout` or a NUL byte are rejected at construction — and
-  loads local TLS material as `NewConnector` does. `Targets` is authoritative
-  when set; otherwise `Host` and `Port` (default localhost:5432) are expanded
-  into targets. Covered by `TestNewConnectorFromConfig`,
-  `TestNewConnectorFromConfigRejectsInvalidSettings`,
-  `TestNewConnectorFromConfigFromParseDSN` and
-  `TestNewConnectorFromConfigConnects`.
 - README section "Value mapping": the `[]byte`-is-text rule for `bytea`, the
   text representation of `numeric`/JSON/UUID/interval/vector results, the
   unsupported `LastInsertId` and the generated-key route, and the `uint64`

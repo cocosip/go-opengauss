@@ -631,6 +631,8 @@ func TestValidateVectorQuery(t *testing.T) {
 		`SELECT"col" FROM t ORDER BY e <-> $1`,
 		`SELECT$1 <-> $2`,
 		`SELECT/*note*/e <-> $1 FROM t`,
+		`SELECT id FROM t WHERE note = $$a;b <-> c$$ ORDER BY e <-> $1`,
+		`SELECT id FROM t WHERE note = $tag$; $tag$ ORDER BY e <=> $1`,
 	}
 	for _, query := range accepted {
 		if err := validateVectorQuery(query); err != nil {
@@ -646,6 +648,8 @@ func TestValidateVectorQuery(t *testing.T) {
 		"-- SELECT <-> from a comment",
 		"SELECTED <-> FROM t",
 		"SELECT 1 <-> 2; -- x\rDROP TABLE t",
+		`SELECT $$<->$$ FROM t`,
+		`SELECT $tag$; $tag$ FROM t`,
 	}
 	for _, query := range rejected {
 		if err := validateVectorQuery(query); err == nil {

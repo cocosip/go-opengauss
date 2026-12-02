@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -119,6 +120,9 @@ func (c *Config) buildTLSConfig() (*tls.Config, error) {
 			if certPEM, err = os.ReadFile(c.SSLClientCert); err != nil {
 				return nil, fmt.Errorf("opengauss: read sslcert: %w", err)
 			}
+			if err := checkSSLKeyFile(c.SSLClientKey); err != nil {
+				return nil, err
+			}
 			if keyPEM, err = os.ReadFile(c.SSLClientKey); err != nil {
 				return nil, fmt.Errorf("opengauss: read sslkey: %w", err)
 			}
@@ -149,6 +153,23 @@ func (c *Config) buildTLSConfig() (*tls.Config, error) {
 		tlsConfig.RootCAs = roots
 	}
 	return tlsConfig, nil
+}
+
+// checkSSLKeyFile rejects a private key file that group or others can access,
+// as libpq does on Unix. Windows has no equivalent file mode, so the check does
+// not apply there.
+func checkSSLKeyFile(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("opengauss: read sslkey: %w", err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("opengauss: sslkey %q has insecure permissions %#o: restrict it to the owner", path, info.Mode().Perm())
+	}
+	return nil
 }
 
 // decryptSSLKey returns keyPEM with its legacy RFC 1423 encryption removed when

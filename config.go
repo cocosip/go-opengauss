@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -145,6 +146,11 @@ type Config struct {
 	// Options is the libpq command-line string sent in the startup packet as
 	// options. An empty value means the parameter is omitted.
 	Options string
+	// RuntimeParams are additional startup parameters sent to the server, such
+	// as TimeZone or search_path. A DSN key that is not one of the driver's
+	// connection settings is stored here, as the upstream driver does; the
+	// server validates the name when the connection starts.
+	RuntimeParams map[string]string
 	// KrbSrvname overrides the Kerberos service name requested from a GSS
 	// provider. An empty value means "postgres".
 	KrbSrvname string
@@ -202,6 +208,32 @@ func (c *Config) passwordForTarget(target Target) (string, error) {
 
 const defaultPort = 5432
 
+// connectionOnlyParameters lists libpq connection keywords that the server does
+// not accept as startup parameters. They are rejected instead of being sent, so
+// a DSN migrated from libpq or pgx fails locally with a clear message rather
+// than with a server error at connection time.
+var connectionOnlyParameters = map[string]struct{}{
+	"hostaddr":                 {},
+	"keepalives":               {},
+	"keepalives_idle":          {},
+	"keepalives_interval":      {},
+	"keepalives_count":         {},
+	"tcp_user_timeout":         {},
+	"sslcrl":                   {},
+	"sslcrldir":                {},
+	"sslcompression":           {},
+	"sslsni":                   {},
+	"ssl_min_protocol_version": {},
+	"ssl_max_protocol_version": {},
+	"gssencmode":               {},
+	"gsslib":                   {},
+	"requirepeer":              {},
+	"channel_binding":          {},
+	"replication":              {},
+	"load_balance_hosts":       {},
+	"client_encoding":          {},
+}
+
 // parseConfig resolves a keyword/value DSN, a URL, the process environment and
 // an optional service file and passfile. Precedence follows libpq: explicit
 // DSN parameters win over service-file entries, which win over environment
@@ -232,6 +264,15 @@ func parseConfig(dsn string) (*Config, error) {
 	}
 	delete(values, "passfile")
 	applyEnvironment(values)
+	// libpq defaults the user to the OS user name when nothing else names one,
+	// and the passfile is matched against that name. NewConnectorFromConfig
+	// keeps rejecting a Config without a user, because a struct setting is
+	// explicit and must not silently become a different account.
+	if values["user"] == "" {
+		if current, err := user.Current(); err == nil && current.Username != "" {
+			values["user"] = current.Username
+		}
+	}
 
 	cfg, err := newConfig(values)
 	if err != nil {
@@ -602,7 +643,13 @@ func newConfig(values map[string]string) (*Config, error) {
 		case "krbspn":
 			cfg.KrbSpn = value
 		default:
-			return nil, fmt.Errorf("opengauss: unsupported connection parameter %q: it is not implemented yet and is rejected instead of being ignored", key)
+			if _, connectionOnly := connectionOnlyParameters[strings.ToLower(key)]; connectionOnly {
+				return nil, fmt.Errorf("opengauss: unsupported connection parameter %q: it is not implemented yet and is rejected instead of being ignored", key)
+			}
+			if cfg.RuntimeParams == nil {
+				cfg.RuntimeParams = make(map[string]string, 1)
+			}
+			cfg.RuntimeParams[key] = value
 		}
 	}
 	if err := cfg.normalize(values["host"], presence(values, "host"), values["port"], presence(values, "port"), fallbackApplicationName); err != nil {
@@ -625,6 +672,25 @@ func (cfg *Config) normalize(hostValue string, hostSet bool, portValue string, p
 	}
 	if err := cfg.checkTextFields(); err != nil {
 		return err
+	}
+	for key, value := range cfg.RuntimeParams {
+		if key == "" {
+			return errors.New("opengauss: a runtime parameter has an empty name")
+		}
+		if strings.IndexByte(key, 0) >= 0 || strings.IndexByte(value, 0) >= 0 {
+			return fmt.Errorf("opengauss: runtime parameter %q contains a NUL byte", key)
+		}
+		switch strings.ToLower(key) {
+		case "user", "password", "database", "dbname", "client_encoding", "application_name", "options", "passfile", "service":
+			return fmt.Errorf("opengauss: runtime parameter %q is already set by the driver", key)
+		}
+	}
+	if len(cfg.RuntimeParams) > 0 {
+		params := make(map[string]string, len(cfg.RuntimeParams))
+		for key, value := range cfg.RuntimeParams {
+			params[key] = value
+		}
+		cfg.RuntimeParams = params
 	}
 	if cfg.User == "" {
 		return errors.New("opengauss: missing the required user parameter: set user in the DSN, PGUSER in the environment or a service file")

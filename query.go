@@ -3,6 +3,7 @@ package opengauss
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/cocosip/go-opengauss/internal/proto"
@@ -257,10 +258,14 @@ func encodeTextValue(value driver.Value) ([]byte, error) {
 	case string:
 		return []byte(v), nil
 	case []byte:
-		// Parameters are text in the server's client encoding, so bytes are
-		// passed through untouched. A bytea value must already be written as
-		// "\x" plus hex digits or in the legacy escape form.
-		return v, nil
+		// A []byte parameter is a bytea value, as in lib/pq and pgx: every
+		// supported openGauss release reports server_version 9.2.4 and accepts
+		// the hex input form, so the bytes are written as "\x" plus hex digits.
+		// Use a string for a text parameter.
+		encoded := make([]byte, 2+hex.EncodedLen(len(v)))
+		encoded[0], encoded[1] = '\\', 'x'
+		hex.Encode(encoded[2:], v)
+		return encoded, nil
 	case int64:
 		return strconv.AppendInt(nil, v, 10), nil
 	case float64:

@@ -12,6 +12,7 @@ import (
 	"github.com/cocosip/go-opengauss/internal/proto"
 	"io"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -417,6 +418,16 @@ func startupFrame(cfg *Config) []byte {
 	}
 	if cfg.Options != "" {
 		appendStartupParameter("options", cfg.Options)
+	}
+	if len(cfg.RuntimeParams) > 0 {
+		keys := make([]string, 0, len(cfg.RuntimeParams))
+		for key := range cfg.RuntimeParams {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			appendStartupParameter(key, cfg.RuntimeParams[key])
+		}
 	}
 	body = append(body, 0)
 

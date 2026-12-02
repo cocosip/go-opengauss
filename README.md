@@ -5,10 +5,12 @@ A pure-Go [`database/sql`](https://pkg.go.dev/database/sql) driver for
 protocol (3.51) with no cgo, no external client libraries and no C compiler at
 build time.
 
-This is the first release (`v0.1.0`): implementation and offline protocol tests
-are complete for the features below. Live acceptance covers openGauss 7.0.0 in
-the A and B compatibility modes (2026-11-27 and 2026-12-01; see the tracker).
-5.x/6.x builds, HA and TLS remain open. See
+The latest published release is `v0.1.2`. Implementation and offline protocol
+tests are complete for the features below; `master` adds the array helpers
+described under [Value mapping](#value-mapping) for the next release. Live
+acceptance covers openGauss 7.0.0 in the A and B compatibility modes
+(2026-11-27 and 2026-12-01; see the tracker). 5.x/6.x builds, HA and TLS remain
+open. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
 acceptance state and [docs/feature-matrix.md](docs/feature-matrix.md) for the
 per-version evidence.
@@ -111,7 +113,7 @@ Precedence is DSN > service file > environment > `.pgpass`, as in libpq.
 | Parameter | Meaning |
 | --- | --- |
 | `host`, `port` | Target list. A host starting with `/` is a Unix-domain socket directory. |
-| `user`, `password` | Login credentials. `password` falls back to the passfile. |
+| `user`, `password` | Login credentials. `user` defaults to the OS user name, as in libpq; `password` falls back to the passfile. `NewConnectorFromConfig` keeps requiring an explicit `User`. |
 | `dbname`, `database` | Database name; defaults to the user name. |
 | `sslmode` | `disable`, `allow`, `prefer` (default), `require`, `verify-ca`, `verify-full`. |
 | `sslrootcert`, `sslcert`, `sslkey` | CA file and client certificate key pair. |
@@ -124,6 +126,7 @@ Precedence is DSN > service file > environment > `.pgpass`, as in libpq.
 | `options` | Startup `options` command-line string. |
 | `krbsrvname`, `krbspn` | GSSAPI service name (default `postgres`) and an explicit service principal. |
 | `service`, `passfile` | Service file name and passfile path. |
+| any other key | A startup runtime parameter, such as `TimeZone` or `search_path`; the server validates the name. |
 
 Environment variables: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`,
 `PGPASSWORD`, `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`,
@@ -131,9 +134,17 @@ Environment variables: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`,
 `PGSERVICE`, `PGSERVICEFILE`, `PGPASSFILE`. `PGPASSWORD` takes precedence over
 the passfile; a passfile entry supplies a password only when nothing else does.
 
-Parameters that the driver does not implement are rejected with an explicit
-error instead of being ignored. That includes `sslcert` material without its
-counterpart, `sslcrl`, `gssencmode` and unknown keys.
+A key that the driver does not implement is sent to the server as a startup
+runtime parameter, as the upstream driver's `RuntimeParams` does, so a DSN
+migrated from lib/pq or pgx keeps working with `TimeZone`, `search_path` or
+`DateStyle`; the server validates the name when the connection starts. The
+libpq connection keywords that the server cannot accept are still rejected with
+an explicit local error instead of being ignored: `sslcrl`, `sslcrldir`,
+`sslcompression`, `sslsni`, `ssl_min_protocol_version`,
+`ssl_max_protocol_version`, `gssencmode`, `gsslib`, `requirepeer`,
+`channel_binding`, `hostaddr`, `keepalives*`, `tcp_user_timeout`,
+`load_balance_hosts`, `replication` and `client_encoding`. `sslcert` material
+without its counterpart is rejected too.
 
 `vector_types=auto` runs one `pg_catalog.pg_type` query after the session is
 ready and caches the result on that physical connection. A 5.x server, or a
@@ -175,13 +186,40 @@ its text is returned.
 
 | Value | Direction | Works | Fails |
 | --- | --- | --- | --- |
-| `[]byte` | parameter | ``[]byte(`\x68656c6c6f`)`` stores `hello` in a `bytea` column; a `string` in the legacy escape form works too | `[]byte{0x00, 0xff}` is sent as text, so the server rejects it with SQLSTATE 22021 (invalid byte sequence) |
+| `[]byte` | parameter | `[]byte{0x00, 0xff}` is sent as `\x00ff`, so it stores two bytes in a `bytea` column | a `[]byte` is a bytea value, so a `text` column receives the literal `\x00ff`; pass a `string` for text |
 | `numeric`, `json`, `jsonb`, `uuid`, `interval`, `vector` | result | `SELECT 123.45::numeric` scans into `string` as `123.45`, `SELECT '{"a":1}'::jsonb` as its exact text | `SELECT 1.5::numeric` cannot scan into `int64`; decode JSON with `encoding/json` and parse `numeric` yourself before narrowing it |
 | generated key | result metadata | `INSERT ... RETURNING id` through `QueryRowContext` returns the key | `res.LastInsertId()` returns `opengauss: LastInsertId is not supported; use INSERT ... RETURNING` |
 | `uint64` above `math.MaxInt64` | parameter | a `numeric(20,0)` column stores `18446744073709551615` unchanged, and `WHERE v = $1` matches it | a `bigint` column rejects it with SQLSTATE 22003 (numeric value out of range) from the server, not with a client-side conversion error |
+| array or slice | parameter and result | `opengauss.Array([]int64{1, 2, 3})` binds `{1,2,3}` to a `bigint[]` parameter, and `Scan(opengauss.Array(&ids))` decodes the server's array text | a `float64` element cannot be scanned into `Int64Array`; a NULL element makes a typed slice report an error |
 
 A `uint64` or `uint` that fits in `int64` is still sent as an `int64`, and
-`string`, `[]byte`, `time.Time`, `bool` and `int64` behave as before.
+`string`, `time.Time`, `bool` and `int64` behave as before. A `[]byte`
+parameter is now a bytea value, as in lib/pq and pgx; a value previously
+written by hand as `\x` text should be passed as raw bytes instead.
+
+### Arrays
+
+`Array` returns a `driver.Valuer` and `sql.Scanner` pair, like lib/pq's
+`pq.Array`. Encoding accepts `[]bool`, `[]float32`, `[]float64`, `[]int32`,
+`[]int64`, `[]string`, `[][]byte` and any other slice or array (through
+`GenericArray`); a multidimensional value is written as nested braces. Scanning
+accepts one dimension: the typed slices decode their own elements, and
+`GenericArray` accepts a slice whose element type is a `sql.Scanner` (such as
+`sql.NullInt64`) or a primitive (`string`, integer, float, `bool`, `[]byte`).
+The typed slices report a NULL element as an error; use `GenericArray` with a
+nullable element type when the server may return one. A type implementing
+`ArrayDelimiter` overrides the `,` separator.
+
+```go
+ids := []int64{235, 401}
+rows, err := db.QueryContext(ctx, `SELECT id FROM t WHERE id = ANY($1)`, opengauss.Array(ids))
+
+var found []int64
+err = db.QueryRowContext(ctx, `SELECT ARRAY[1, 2, 3]::int8[]`).Scan(opengauss.Array(&found))
+```
+
+Multidimensional arrays can be encoded but not scanned; the protocol reports no
+element type for the extra dimensions, so the driver does not guess.
 
 ## Server versions
 
@@ -196,9 +234,11 @@ Capabilities that differ are probed from the server:
   `vector_types=auto` for a probe at connect time);
 - new SQL is passed through, and the server decides whether it can run it.
 
-Live evidence currently covers 7.0.0 in A and B compatibility modes. 5.x and 6.x
-runs still need their own endpoints; a 6.x dataVec build may use OIDs other than
-the 7.x kernel types, which the catalog probe handles.
+Live evidence currently covers 7.0.0 in A and B compatibility modes. The
+2026-12-02 B-mode pass on build 2397a86f also covers the Unreleased runtime
+parameters, a raw `[]byte` bytea round trip and an array round trip. 5.x and
+6.x runs still need their own endpoints; a 6.x dataVec build may use OIDs other
+than the 7.x kernel types, which the catalog probe handles.
 
 ## Features
 
@@ -214,14 +254,17 @@ the 7.x kernel types, which the catalog probe handles.
 - TLS: all six `sslmode` values, client certificates, inline PEM material,
   encrypted keys, registered `*tls.Config` policies (`RegisterTLSConfig`) and
   verify-full host-name checks. `verify-full` verifies the certificate chain
-  without a host name over a Unix-domain socket, as libpq does.
+  without a host name over a Unix-domain socket, as libpq does. On Unix a
+  private key file readable by group or others is rejected, as libpq does.
 - Endpoints: multiple hosts tried in order, per-target TLS name checks and
   passfile matching, Unix-domain sockets, custom dialers
   (`NewConnectorWithDialer`) and `target_session_attrs` role selection.
-- Values: text parameters and results. The driver decodes bool, integers,
+- Values: text parameters and results. A `[]byte` parameter is a bytea value
+  and is sent in the hex form. The driver decodes bool, integers,
   floats, bytea, date, timestamp and timestamptz; every other type, including
-  numeric, JSON/JSONB, UUID, arrays, enums, domains and vectors, is returned
-  as the exact server text. A `uint64` or `uint` parameter above
+  numeric, JSON/JSONB, UUID, enums, domains and vectors, is returned
+  as the exact server text. Arrays are returned as text too and decode through
+  `Array`. A `uint64` or `uint` parameter above
   `math.MaxInt64` is sent as its decimal text, so a `numeric(20,0)` column
   accepts the full unsigned range. `ColumnTypes` reports declared lengths, numeric
   precision/scale when the server sends a type modifier, and the type name for
@@ -235,7 +278,8 @@ the 7.x kernel types, which the catalog probe handles.
   `ESCAPE` and `NULL`) or binary; a hand-written `COPY ... FROM STDIN` statement
   is read with the options it states. In binary format every field is supplied
   as the raw binary value (`[]byte` or `string`), because the COPY protocol
-  carries no type OIDs. `COPY ... TO STDOUT` is read through
+  carries no type OIDs; a `[]byte` field in a text or CSV row is written as
+  bytea hex, like a parameter. `COPY ... TO STDOUT` is read through
   `QueryContext` in text, CSV or binary, where a binary field is returned as the
   raw `[]byte` the server wrote. An `ENCODING` option is accepted when it names
   UTF-8 or SQL_ASCII and refused otherwise, `FORCE_QUOTE` is accepted on output,
@@ -266,7 +310,22 @@ the 7.x kernel types, which the catalog probe handles.
   certificate yet. See the
   [deferred scope](docs/development-progress.md#deferred-scope).
 - Binary result format is not implemented; results are requested as text. Binary
-  `COPY` is supported in both directions with raw field values.
+  `COPY` is supported in both directions with raw field values. The upstream
+  driver requests binary only for int2/int4/int8, bytea and uuid in the extended
+  protocol, and the decoded values are the same either way.
+- `target_session_attrs` other than `any` costs one role probe per connection,
+  as the upstream driver's validation does. `prefer-standby` follows libpq's
+  two-pass dial: it tries the whole target list first and then the first
+  standby, so a primary first in the list costs one extra connection attempt.
+- `NewListener` targets 7.x: the 7.0.0 LTS release notes are the first that list
+  LISTEN/NOTIFY, and no 5.x/6.x server has been tested. Because openGauss
+  delivers a notification with the next response instead of waking an idle
+  client, the listener sends an empty statement once a second; many listeners
+  add that fixed per-second load, and the behaviour with the thread pool
+  enabled is not measured.
+- Closing a `COPY ... TO STDOUT` reader before the end reads and discards the
+  remaining data so the transaction stays usable; only a context cancel stops
+  the server early.
 - A vector is bound and read as text, which the official guide also does; a
   typed vector codec is not implemented. The OIDs of the vector family are
   resolved by `DetectVectorTypes` (or `vector_types=auto`), including a 6.x
@@ -276,8 +335,13 @@ the 7.x kernel types, which the catalog probe handles.
   SHA256_RFC are not implemented.
 - The driver registers only the `opengauss` name; the upstream `mogdb` alias
   is not registered.
-- `LastInsertId` is unsupported, and array/UUID/JSON values are not decoded
-  into Go types. `ColumnTypeNullable` stays unknown: reporting it needs a
+- A DSN key that is neither a driver setting nor a rejected libpq connection
+  keyword becomes a startup runtime parameter, so a typo reaches the server and
+  fails at connection time rather than at parse time.
+- `LastInsertId` is unsupported, and UUID/JSON values are not decoded into Go
+  types (both stay text, as in the upstream driver). Arrays decode only through
+  `Array`; a bare `[]byte` scan of an array column receives the server text.
+  `ColumnTypeNullable` stays unknown: reporting it needs a
   `pg_attribute` lookup, and the driver does not add a catalog query to every
   statement; an ORM reads `information_schema.columns` itself.
 
