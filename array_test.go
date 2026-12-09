@@ -109,6 +109,26 @@ func TestTypedArrayScan(t *testing.T) {
 		bytes[2] != nil || !reflect.DeepEqual(bytes[3], []byte{'a', 0, 'b'}) {
 		t.Errorf("ByteaArray = %#v", bytes)
 	}
+
+	var floats Float32Array
+	if err := floats.Scan(`{0.5,-1.25}`); err != nil {
+		t.Fatalf("Float32Array.Scan: %v", err)
+	}
+	if !reflect.DeepEqual(floats, Float32Array{0.5, -1.25}) {
+		t.Errorf("Float32Array = %#v", floats)
+	}
+	var nilFloats Float32Array
+	if err := nilFloats.Scan(nil); err != nil || nilFloats != nil {
+		t.Errorf("Float32Array from NULL = %#v, %v; want nil", nilFloats, err)
+	}
+
+	var int32s Int32Array
+	if err := int32s.Scan(`{-2147483648,0,2147483647}`); err != nil {
+		t.Fatalf("Int32Array.Scan: %v", err)
+	}
+	if !reflect.DeepEqual(int32s, Int32Array{-2147483648, 0, 2147483647}) {
+		t.Errorf("Int32Array = %#v", int32s)
+	}
 }
 
 func TestArrayScanRejectsNullAndDimensions(t *testing.T) {
@@ -124,6 +144,14 @@ func TestArrayScanRejectsNullAndDimensions(t *testing.T) {
 	}
 	if err := ints.Scan(42); err == nil || !strings.Contains(err.Error(), "cannot scan") {
 		t.Errorf("non-array error = %v", err)
+	}
+	var floats Float32Array
+	if err := floats.Scan(`{1,NULL}`); err == nil || !strings.Contains(err.Error(), "NULL") {
+		t.Errorf("Float32Array accepted a NULL element: %v", err)
+	}
+	var int32s Int32Array
+	if err := int32s.Scan(`{1,NULL}`); err == nil || !strings.Contains(err.Error(), "NULL") {
+		t.Errorf("Int32Array accepted a NULL element: %v", err)
 	}
 	var strings StringArray
 	if err := strings.Scan(`{NULL}`); err == nil {
