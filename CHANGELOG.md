@@ -4,7 +4,11 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
-## Unreleased
+## v0.1.3 — 2026-12-09
+
+Released from the tree that passed the eighteen-case live suite on openGauss
+7.0.0 build 2397a86f in B mode on 2026-12-09. A `[]byte` parameter now means a
+`bytea` value; see Changed.
 
 ### Added
 
@@ -29,7 +33,7 @@ github.com/cocosip/go-opengauss@<version>`.
   `TestNewConnectorFromConfigRejectsInvalidSettings`,
   `TestNewConnectorFromConfigFromParseDSN` and
   `TestNewConnectorFromConfigConnects`. This function is not part of `v0.1.1`
-  or `v0.1.2`; it ships with the next release.
+  or `v0.1.2`; it ships in `v0.1.3`.
 - **A DSN without `user` uses the OS user name**, as libpq and the upstream
   driver do, and the passfile is matched against that name.
   `NewConnectorFromConfig` still requires an explicit `User`. Covered by

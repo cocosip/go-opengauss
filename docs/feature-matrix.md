@@ -1,6 +1,6 @@
 # Server and driver feature matrix
 
-Reviewed on 2026-12-02. A server release note dates a database feature. A driver tag dates a client implementation. A project feature ID identifies work on the new module. Three 7.0.0 runs were recorded (B mode on 2026-11-27 and 2026-12-01, A mode on 2026-12-01; see the tracker); no other server/feature pair below has passed live acceptance in this repository. Releases are `v0.1.0`, `v0.1.1` and `v0.1.2`; the array helpers are on `master` for the next release. See the [design](driver-design.md) and [development tracker](development-progress.md).
+Reviewed on 2026-12-09. A server release note dates a database feature. A driver tag dates a client implementation. A project feature ID identifies work on the new module. Five 7.0.0 runs were recorded (B mode on 2026-11-27, 2026-12-01, 2026-12-02 and 2026-12-09, A mode on 2026-12-01; see the tracker); no other server/feature pair below has passed live acceptance in this repository. Releases are `v0.1.0`, `v0.1.1`, `v0.1.2` and `v0.1.3`. See the [design](driver-design.md) and [development tracker](development-progress.md).
 
 ## Upstream Go history
 

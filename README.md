@@ -5,9 +5,9 @@ A pure-Go [`database/sql`](https://pkg.go.dev/database/sql) driver for
 protocol (3.51) with no cgo, no external client libraries and no C compiler at
 build time.
 
-The latest published release is `v0.1.2`. Implementation and offline protocol
-tests are complete for the features below; `master` adds the array helpers
-described under [Value mapping](#value-mapping) for the next release. Live
+The latest published release is `v0.1.3`. Implementation and offline protocol
+tests are complete for the features below; `v0.1.3` adds the array helpers
+described under [Value mapping](#value-mapping). Live
 acceptance covers openGauss 7.0.0 in the A and B compatibility modes
 (2026-11-27, 2026-12-01 and 2026-12-09; see the tracker). The 2026-12-09 run
 also exercised MD5 authentication, because that server asks for MD5 instead of
@@ -236,7 +236,7 @@ Capabilities that differ are probed from the server:
 - new SQL is passed through, and the server decides whether it can run it.
 
 Live evidence currently covers 7.0.0 in A and B compatibility modes. The
-2026-12-02 B-mode pass on build 2397a86f also covers the Unreleased runtime
+2026-12-02 B-mode pass on build 2397a86f also covers the `v0.1.3` runtime
 parameters, a raw `[]byte` bytea round trip and an array round trip. 5.x and
 6.x runs still need their own endpoints; a 6.x dataVec build may use OIDs other
 than the 7.x kernel types, which the catalog probe handles.
