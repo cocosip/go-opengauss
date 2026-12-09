@@ -134,6 +134,15 @@ passed on 2026-12-02 against openGauss 7.0.0 build 2397a86f in B mode with the
 Dolphin plugin and `enable_thread_pool=off`; that run found the quoted-empty
 array element bug fixed in the array parser.
 
+The 2026-12-09 run used a B-mode, Dolphin-enabled 7.0.0 server
+(`sql_compatibility=B`, `enable_thread_pool=off`, schema `risdb`) with
+`sslmode=disable` over a site-to-site tunnel, so the DSN pointed at a local
+forward of the native port and the TLS column stays deferred. That server asks
+for MD5 (`password_encryption_type=1`), which gave request 5 its first live
+run, and all eighteen cases passed, including arrays, a raw `[]byte` bytea
+round trip and runtime parameters. B mode still refuses `ON CONFLICT` with
+SQLSTATE 0A000, which the test records as a skip rather than a pass.
+
 ## 5. TLS verification (deferred)
 
 TLS work and live TLS evidence are deferred by the owner's decision; see
