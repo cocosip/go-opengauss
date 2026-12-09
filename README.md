@@ -9,8 +9,9 @@ The latest published release is `v0.1.2`. Implementation and offline protocol
 tests are complete for the features below; `master` adds the array helpers
 described under [Value mapping](#value-mapping) for the next release. Live
 acceptance covers openGauss 7.0.0 in the A and B compatibility modes
-(2026-11-27 and 2026-12-01; see the tracker). 5.x/6.x builds, HA and TLS remain
-open. See
+(2026-11-27, 2026-12-01 and 2026-12-09; see the tracker). The 2026-12-09 run
+also exercised MD5 authentication, because that server asks for MD5 instead of
+SHA256. 5.x/6.x builds, HA and TLS remain open. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
 acceptance state and [docs/feature-matrix.md](docs/feature-matrix.md) for the
 per-version evidence.
@@ -314,9 +315,10 @@ than the 7.x kernel types, which the catalog probe handles.
   driver requests binary only for int2/int4/int8, bytea and uuid in the extended
   protocol, and the decoded values are the same either way.
 - `target_session_attrs` other than `any` costs one role probe per connection,
-  as the upstream driver's validation does. `prefer-standby` follows libpq's
-  two-pass dial: it tries the whole target list first and then the first
-  standby, so a primary first in the list costs one extra connection attempt.
+  as the upstream driver's validation does. `prefer-standby` keeps the first
+  acceptable server as a fallback instead of re-dialing the list as libpq does,
+  so a primary first in the list is used only when no standby is among the
+  endpoints; the outcome is the same without a second pass.
 - `NewListener` targets 7.x: the 7.0.0 LTS release notes are the first that list
   LISTEN/NOTIFY, and no 5.x/6.x server has been tested. Because openGauss
   delivers a notification with the next response instead of waking an idle
@@ -357,7 +359,9 @@ The live acceptance suite runs against a disposable database when
 `OPENGAUSS_DSN` is set. TLS is not part of the live environment: run with
 `sslmode=disable` and record the TLS column as deferred. The recorded 7.0.0
 passes cover A and B compatibility modes; 5.x and 6.x still need their own
-endpoints.
+endpoints. When the server is reachable only through a tunnel, forward a local
+port to it and point the DSN at the forward: the 2026-12-09 run reached its
+server that way, and a test that skips is not a pass.
 
 ```sh
 OPENGAUSS_DSN="host=... user=... password=... dbname=..." go test -run '^TestLive' -v ./...
