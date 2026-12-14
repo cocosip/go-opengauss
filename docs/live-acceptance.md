@@ -2,11 +2,15 @@
 
 This runbook provisions a disposable openGauss endpoint and records the live
 evidence that [development-progress.md](development-progress.md) requires. It
-was executed for `v0.1.0` on 2026-12-01 against openGauss 7.0.0 B-mode and A-mode databases
-with `sslmode=disable`; the Docker recipe below is kept for a clean endpoint.
-TLS is excluded from that environment. The commands follow the official 7.0
-container guide and must be adjusted to the build you actually run. Anything not
-observed on a real server stays unchecked in the tracker.
+was executed for `v0.1.0` on 2026-12-01 against openGauss 7.0.0 B- and A-mode
+databases, and again on 2026-12-14 against the 172.16.2.101 single-node
+environment in PG, A and B modes over TLS `verify-full`. That environment has
+`ssl=on`, `enable_thread_pool=on` and `wal_level=logical`, and needs
+`OPENGAUSS_SSLROOTCERT` for the TLS cases. The Docker recipe below is kept for a
+clean endpoint; TLS is excluded from the container recipe unless certificates
+are provisioned with it. The commands follow the official 7.0 container guide
+and must be adjusted to the build you actually run. Anything not observed on a
+real server stays unchecked in the tracker.
 
 ## Minimum acceptance
 
@@ -76,6 +80,13 @@ docker exec -u omm opengauss-live bash -lc \
 
 docker exec -u omm opengauss-live bash -lc \
   'gsql -d postgres -p 5432 -c "GRANT ALL PRIVILEGES ON DATABASE opengauss_live TO live_test;"'
+
+# The database owner still needs CREATE on the public schema on this build:
+# the default ACL grants only USAGE to PUBLIC. The function example also
+# requires sysadmin for a function in public, so run TestLiveOfficialExamples
+# as a sysadmin account (or create the function in an owned schema).
+docker exec -u omm opengauss-live bash -lc \
+  'gsql -d opengauss_live -p 5432 -c "GRANT CREATE ON SCHEMA public TO live_test;"'
 ```
 
 Record the authentication the server will request:
@@ -91,23 +102,26 @@ record the actual value and the server banner instead of assuming them.
 
 ## 4. Run the live suite
 
-PowerShell:
+PowerShell with TLS (the 2026-12-14 shape):
 
 ```powershell
-$env:OPENGAUSS_DSN = 'host=127.0.0.1 port=8888 user=live_test password=LiveTest#2026 dbname=opengauss_live sslmode=disable connect_timeout=10'
+$env:OPENGAUSS_DSN = 'host=172.16.2.101 port=5432 user=ogadmin password=... dbname=appdb sslmode=verify-full sslrootcert=C:/path/to/ca.crt connect_timeout=10'
+$env:OPENGAUSS_SSLROOTCERT = 'C:\path\to\ca.crt'
 go test -run '^TestLiveFirstMilestone$' -v .
 ```
 
 bash:
 
 ```bash
-export OPENGAUSS_DSN='host=127.0.0.1 port=8888 user=live_test password=LiveTest#2026 dbname=opengauss_live sslmode=disable connect_timeout=10'
+export OPENGAUSS_DSN='host=172.16.2.101 port=5432 user=ogadmin password=... dbname=appdb sslmode=verify-full sslrootcert=/path/to/ca.crt connect_timeout=10'
+export OPENGAUSS_SSLROOTCERT=/path/to/ca.crt
 go test -run '^TestLiveFirstMilestone$' -v .
 ```
 
-`sslmode=disable` is deliberate while TLS is deferred: it keeps the run
-independent of certificate provisioning. A TLS-enabled pass can repeat the
-same suite later without changing the driver. Then run the full suite:
+Without TLS, keep `sslmode=disable` and leave `OPENGAUSS_SSLROOTCERT` unset;
+`TestLiveTLS` skips, and the rest of the suite runs unchanged. Run the same
+suite against a PG, A and B database to cover all three modes; the 2026-12-14
+run used `appdb`, `appdb_a` and `appdb_b`. Then run the full suite:
 
 ```bash
 go test -run '^TestLive' -v .
@@ -123,6 +137,12 @@ covers isolation and read-only options, `TestLiveCancellation` cancels a
 `pg_sleep` and verifies pool recovery, and `TestLiveModernSQL` exercises JSONB
 path functions plus identity and `ON CONFLICT` where the mode supports them. A
 skip is not a pass; keep the matching feature row open and record the reason.
+On a thread-pool server `TestLiveNotifications` skips because `LISTEN` fails
+with SQLSTATE 0A000; on a thread-pool-off server it runs the delivery,
+rollback, commit and UNLISTEN cases. `TestLiveCopyProgress` skips when the
+server does not publish `pg_stat_progress_copy`, and `TestLiveTLS` skips when
+`OPENGAUSS_SSLROOTCERT` is unset. `TestLiveLogicalDecoding` skips when the
+account lacks replication rights or the build lacks `mppdb_decoding`.
 
 `TestLiveRuntimeParameters` opens a connection from `ParseDSN` with
 `RuntimeParams{"TimeZone":"UTC"}` and checks the session default,
@@ -145,26 +165,24 @@ SQLSTATE 0A000, which the test records as a skip rather than a pass.
 
 ## 5. TLS verification (deferred)
 
-TLS work and live TLS evidence are deferred by the owner's decision; see
-[development-progress.md](development-progress.md#deferred-scope). The
-2026-12-01 test environment does not include TLS, so run with `sslmode=disable`
-and mark the TLS column deferred in the result. The steps below are kept for the
-run that resumes TLS.
+TLS was resumed on 2026-12-14. `TestLiveTLS` runs with `OPENGAUSS_SSLROOTCERT`
+set to the server CA PEM and covers `sslmode=require`, `verify-full` against
+that CA, a `RegisterTLSConfig` policy, an unrelated-root-pool failure and a
+mismatched host name (the last one dials the real address through a custom
+dialer while claiming a name the certificate does not cover). To provision a
+new endpoint:
 
-`sslmode=require` proves that TLS was negotiated but does not verify the
-server's identity. For `verify-ca` or `verify-full`:
+1. Copy the CA that signed the server certificate to the client. On the
+   172.16.2.101 host it is `/opt/opengauss/data/single_node/ca.crt`; the server
+   certificate names `172.16.2.101` in its subject alternative names.
+2. Set `OPENGAUSS_SSLROOTCERT` to that file and use a host name that appears in
+   the certificate, for example `sslmode=verify-full sslrootcert=/path/to/ca.crt`.
+3. Run `TestLiveTLS`, then the full suite. An `sslmode=disable` run is still
+   valid for non-TLS evidence and sets the TLS column to "not exercised".
 
-1. Copy the CA that signed the server certificate out of the container, for
-   example `docker cp opengauss-live:/usr/local/opengauss/data/cacert.pem
-   ./cacert.pem` when that file exists.
-2. Use a host name that appears in the certificate's subject alternative
-   names.
-3. Run with `sslmode=verify-ca sslrootcert=./cacert.pem`, then
-   `sslmode=verify-full`.
-
-Keep the mismatched-hostname failure as a separate negative result: a
-`verify-full` connection to a name the certificate does not cover must fail,
-and a plaintext retry must not happen.
+A real client-certificate pair, inline PEM material read from files and an
+encrypted `sslkey` unlocked by `sslpassword` remain open; the test server does
+not require a client certificate.
 
 ## 6. Record the result
 
@@ -173,12 +191,12 @@ it:
 
 | Field | Example |
 | --- | --- |
-| Date and commit | 2026-12-01, `309b1c7` |
+| Date and commit | 2026-12-14, working tree after `fdf9dd7` |
 | Go and target | Go 1.26.0, linux/amd64, CGO disabled |
 | Banner | `SELECT version()` verbatim |
 | Edition and mode | Lite/full and compatibility mode |
 | Authentication | SHA256, MD5, SM3 or GSSAPI |
-| TLS | `disable` on the 2026-12-01 environment; TLS deferred until scope resumes |
+| TLS | `verify-full` with the server CA, or `disable` when no TLS material is available |
 | Command | `OPENGAUSS_DSN=... go test -run '^TestLive' -v .` with the password redacted |
 | Results | Which `TestLive*` passed, skipped or failed |
 | Notes | Extensions, missing privileges, certificate caveats |
@@ -200,6 +218,14 @@ docker rm -f opengauss-live
   Kerberos provider.
 - **Lite**: needs a Lite server build; request 12 is still unimplemented.
 - **HA and `target_session_attrs`**: needs a primary and a standby; see F07.
+- **Thread pool**: with `enable_thread_pool=on` the server rejects `LISTEN`
+  with SQLSTATE 0A000. Set it off and restart (`gs_guc set -D <data dir> -c
+  "enable_thread_pool = off"`, then `gs_ctl restart`) to run
+  `TestLiveNotifications`; restore it afterwards. The 2026-12-14 run did this
+  and passed the notification cases.
+- **B mode**: the database rejects double-quoted identifiers, so COPY and
+  listener cases use simple lower-case names; a name that needs quoting is not
+  addressable through those helpers there.
 - **Cross-version**: repeat the run with a 6.0.x image or endpoint and keep the
   two reports separate.
 

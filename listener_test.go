@@ -109,8 +109,8 @@ func (s *fakeSession) expectPing() {
 func TestListenerReceivesNotificationForListen(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
-		if query := s.expectSimpleQuery(); query != `LISTEN "events"` {
-			s.fail("query = %q, want LISTEN \"events\"", query)
+		if query := s.expectSimpleQuery(); query != `LISTEN events` {
+			s.fail("query = %q, want LISTEN events", query)
 			return
 		}
 		// A notification may arrive before the LISTEN result is complete; it
@@ -169,11 +169,11 @@ func TestListenerReconnectsAndRegistersChannelsAgain(t *testing.T) {
 		s.completeStartup(nil)
 		switch connections.Add(1) {
 		case 1:
-			s.expectQuery(`LISTEN "events"`)
+			s.expectQuery(`LISTEN events`)
 			// Drop the session without an answer: the listener must notice and
 			// reconnect.
 		default:
-			s.expectQuery(`LISTEN "events"`)
+			s.expectQuery(`LISTEN events`)
 			s.writeRaw(notificationFrame(5, "events", "after reconnect"))
 			s.expectType(proto.MsgTerminate)
 		}
@@ -204,8 +204,8 @@ func TestListenerDoesNotReRegisterUnlistenedChannel(t *testing.T) {
 		s.completeStartup(nil)
 		switch connections.Add(1) {
 		case 1:
-			s.expectQuery(`LISTEN "events"`)
-			s.expectQuery(`UNLISTEN "events"`)
+			s.expectQuery(`LISTEN events`)
+			s.expectQuery(`UNLISTEN events`)
 			// Drop the session. After the unlisten was accepted, the channel
 			// must not be registered again on the next session.
 		default:
@@ -232,7 +232,7 @@ func TestListenerDoesNotReRegisterUnlistenedChannel(t *testing.T) {
 func TestListenerReportsNotices(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
-		s.expectQuery(`LISTEN "events"`)
+		s.expectQuery(`LISTEN events`)
 		s.sendNotice("a listening-session notice")
 		s.expectType(proto.MsgTerminate)
 	})
@@ -310,12 +310,12 @@ func TestListenerDiscardsSessionOnMalformedNotification(t *testing.T) {
 		s.completeStartup(nil)
 		switch connections.Add(1) {
 		case 1:
-			s.expectQuery(`LISTEN "events"`)
+			s.expectQuery(`LISTEN events`)
 			// A truncated notification body cannot be decoded; the session must
 			// not continue with an unknown message boundary.
 			s.writeRaw(proto.NewMessageWriter(proto.MsgNotificationResponse).Finish())
 		default:
-			s.expectQuery(`LISTEN "events"`)
+			s.expectQuery(`LISTEN events`)
 			s.expectType(proto.MsgTerminate)
 		}
 	})
@@ -335,7 +335,7 @@ func TestListenerDiscardsSessionOnMalformedNotification(t *testing.T) {
 func TestListenerCommandsFailWhileReconnecting(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
-		s.expectQuery(`LISTEN "events"`)
+		s.expectQuery(`LISTEN events`)
 		// Drop the session; the long reconnect interval keeps the listener
 		// without a session while the test sends the next command.
 	})
@@ -373,7 +373,7 @@ func TestListenerSerializesConcurrentCommands(t *testing.T) {
 			s.sendCommandComplete("LISTEN")
 			s.sendReady(proto.TxnIdle)
 		}
-		if !seen[`LISTEN "one"`] || !seen[`LISTEN "two"`] {
+		if !seen[`LISTEN one`] || !seen[`LISTEN two`] {
 			s.fail("commands seen = %v, want both channel registrations", seen)
 		}
 		s.expectType(proto.MsgTerminate)
@@ -396,8 +396,8 @@ func TestListenerDoesNotRegisterARejectedChannel(t *testing.T) {
 		s.completeStartup(nil)
 		switch connections.Add(1) {
 		case 1:
-			if query := s.expectSimpleQuery(); query != `LISTEN "events"` {
-				s.fail("query = %q, want LISTEN \"events\"", query)
+			if query := s.expectSimpleQuery(); query != `LISTEN events` {
+				s.fail("query = %q, want LISTEN events", query)
 				return
 			}
 			s.sendError("42501", "permission denied for LISTEN")
@@ -463,7 +463,7 @@ func TestListenerIdleProbeDeliversHeldNotifications(t *testing.T) {
 	const channel = "idle_channel"
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
-		if got := s.expectSimpleQuery(); got != "LISTEN \""+channel+"\"" {
+		if got := s.expectSimpleQuery(); got != "LISTEN "+channel {
 			s.fail("query = %q, want the LISTEN", got)
 			return
 		}

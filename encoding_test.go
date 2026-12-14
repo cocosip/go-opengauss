@@ -386,10 +386,10 @@ func TestListenerReportsUnsupportedClientEncoding(t *testing.T) {
 		s.completeStartup(nil)
 		switch connections.Add(1) {
 		case 1:
-			s.expectQuery(`LISTEN "events"`)
+			s.expectQuery(`LISTEN events`)
 			s.sendParameterStatus("client_encoding", "GBK")
 		default:
-			s.expectQuery(`LISTEN "events"`)
+			s.expectQuery(`LISTEN events`)
 			s.expectType(proto.MsgTerminate)
 		}
 	})

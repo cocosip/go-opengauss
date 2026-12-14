@@ -1,6 +1,6 @@
 # Server and driver feature matrix
 
-Reviewed on 2026-12-09. A server release note dates a database feature. A driver tag dates a client implementation. A project feature ID identifies work on the new module. Five 7.0.0 runs were recorded (B mode on 2026-11-27, 2026-12-01, 2026-12-02 and 2026-12-09, A mode on 2026-12-01; see the tracker); no other server/feature pair below has passed live acceptance in this repository. Releases are `v0.1.0`, `v0.1.1`, `v0.1.2` and `v0.1.3`. See the [design](driver-design.md) and [development tracker](development-progress.md).
+Reviewed on 2026-12-14. A server release note dates a database feature. A driver tag dates a client implementation. A project feature ID identifies work on the new module. Eight 7.0.0 runs were recorded (B mode on 2026-11-27, 2026-12-01, 2026-12-02, 2026-12-09 and 2026-12-14, A mode on 2026-12-01 and 2026-12-14, PG mode on 2026-12-14; see the tracker); no other server/feature pair below has passed live acceptance in this repository. Releases are `v0.1.0`, `v0.1.1`, `v0.1.2` and `v0.1.3`. See the [design](driver-design.md) and [development tracker](development-progress.md).
 
 ## Upstream Go history
 
@@ -66,6 +66,41 @@ The table lists changes relevant to clients. It does not infer support on every 
 | F14 | COPY output and binary streams | Text `COPY ... TO STDOUT` is now read through `QueryContext`; upstream copy.go rejects CopyOutResponse and binary CopyInResponse. | Implemented: text, CSV and binary output streaming with `column1..N`, NULL and escape decoding, binary fields as raw `[]byte`, cancel-based early stop, `ENCODING` limited to the UTF-8/SQL_ASCII text the driver exchanges, `FORCE_QUOTE` accepted on output, and the per-column `FORCE_NOT_NULL`/`FORCE_NULL` forms refused with an explanation; text, CSV and binary input through `CopyIn` and `CopyInWithOptions`, with the statement's own `HEADER`, `DELIMITER`, `QUOTE`, `ESCAPE` and `NULL` parsed back from its SQL. In binary input every field is the raw value (`[]byte` or `string`) because the protocol carries no type OIDs; a text/CSV option with binary is refused. [COPY](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/copy.html) |
 | F15 | Encoding and database modes | The startup packet requests `client_encoding=UTF8`; every ParameterStatus is stored, and a session reporting any other encoding than UTF8 or SQL_ASCII is rejected. 7.0 lists A, B, C, PG, D and requires dolphin for B. | Implemented: UTF-8 client contract enforced at startup and at runtime, SQL_ASCII byte passthrough, non-ASCII and raw-bytea round trips. Open: live databases with a different server encoding, the C, PG and D modes; A and B (with dolphin) passed live on 7.0.0. [CREATE DATABASE](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/create_database.html) |
 | F16 | Pure Go implementation | The reference root and optional Kerberos modules build with cgo disabled. Windows Kerberos still invokes SSPI in that reference. | Require pure Go for core, optional features and dependencies. Replace the native authentication path. Build and audit every shipped module. |
+
+## 2026-12-14 live update
+
+The 172.16.2.101 environment runs a single-node openGauss 7.0.0 build
+2397a86f with `ssl=on`, `enable_thread_pool=on` and `wal_level=logical`, and
+provides `appdb` (PG), `appdb_a` (A) and `appdb_b` (B). This run supersedes the
+earlier TLS deferral and advances these rows:
+
+- **F01 TLS:** `TestLiveTLS` passed with `sslmode=require`, `verify-full`
+  against the server CA, a `RegisterTLSConfig` policy, an unrelated-root-pool
+  failure and a mismatched-host-name failure. The remaining live gaps are a
+  client-certificate pair, inline PEM material from real files and an encrypted
+  `sslkey`/`sslpassword`, because the server does not require a client
+  certificate.
+- **F04, F05, F12, F15 PG mode:** the full live suite passed in `appdb`,
+  including identity and `ON CONFLICT` in `TestLiveModernSQL` (B mode still
+  rejects `ON CONFLICT` with SQLSTATE 0A000), so the PG compatibility mode is
+  now measured alongside A and B.
+- **F05 negative scale and time with time zone:** A mode declares
+  `numeric(10,-2)` and `ColumnTypes` reports precision 10 and scale -2;
+  `timetz` stays the server text in all three modes.
+- **F09 thread pool:** with `enable_thread_pool=on` the server rejects `LISTEN`
+  with `LISTEN is not supported in thread pool mode` (SQLSTATE 0A000), so
+  `TestLiveNotifications` records a skip. The run then set
+  `enable_thread_pool=off`, restarted, passed the notification cases and
+  restored the setting, so both states are now measured on this build.
+- **F13 logical decoding:** `TestLiveLogicalDecoding` created an
+  `mppdb_decoding` slot, read the committed INSERT change and dropped the slot
+  through the SQL function interface. A polling helper remains future work.
+- **F14 COPY progress and B-mode identifiers:** `TestLiveCopyProgress` sees an
+  open `COPY ... FROM STDIN` in `pg_stat_progress_copy` by relation OID. The
+  driver now leaves simple lower-case identifiers unquoted, because B mode
+  reads `"name"` as a string and rejected `COPY "table"`/`LISTEN "channel"`;
+  reserved or mixed-case names keep double quotes and are not addressable in B
+  mode.
 
 ## Upstream feature parity
 

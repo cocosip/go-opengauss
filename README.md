@@ -7,11 +7,13 @@ build time.
 
 The latest published release is `v0.1.3`. Implementation and offline protocol
 tests are complete for the features below; `v0.1.3` adds the array helpers
-described under [Value mapping](#value-mapping). Live
-acceptance covers openGauss 7.0.0 in the A and B compatibility modes
-(2026-11-27, 2026-12-01 and 2026-12-09; see the tracker). The 2026-12-09 run
-also exercised MD5 authentication, because that server asks for MD5 instead of
-SHA256. 5.x/6.x builds, HA and TLS remain open. See
+described under [Value mapping](#value-mapping). Live acceptance covers
+openGauss 7.0.0 in the PG, A and B compatibility modes (2026-11-27, 2026-12-01,
+2026-12-02, 2026-12-09 and 2026-12-14; see the tracker); the 2026-12-14 run
+added TLS `verify-full`, PG mode, logical decoding and COPY progress, on a
+server with the thread pool enabled. The 2026-12-09 run exercised MD5
+authentication. 5.x/6.x builds and HA remain open; thread-pool mode rejects
+LISTEN/NOTIFY. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
 acceptance state and [docs/feature-matrix.md](docs/feature-matrix.md) for the
 per-version evidence.
@@ -235,11 +237,12 @@ Capabilities that differ are probed from the server:
   `vector_types=auto` for a probe at connect time);
 - new SQL is passed through, and the server decides whether it can run it.
 
-Live evidence currently covers 7.0.0 in A and B compatibility modes. The
-2026-12-02 B-mode pass on build 2397a86f also covers the `v0.1.3` runtime
-parameters, a raw `[]byte` bytea round trip and an array round trip. 5.x and
-6.x runs still need their own endpoints; a 6.x dataVec build may use OIDs other
-than the 7.x kernel types, which the catalog probe handles.
+Live evidence currently covers 7.0.0 in PG, A and B compatibility modes,
+including a TLS `verify-full` pass, logical decoding and COPY progress on a
+thread-pool server. The 2026-12-02 B-mode pass on build 2397a86f covers the
+`v0.1.3` runtime parameters, a raw `[]byte` bytea round trip and an array round
+trip. 5.x and 6.x runs still need their own endpoints; a 6.x dataVec build may
+use OIDs other than the 7.x kernel types, which the catalog probe handles.
 
 ## Features
 
@@ -303,13 +306,15 @@ than the 7.x kernel types, which the catalog probe handles.
 
 ## Limits
 
-- Only one live server build (7.0.0) has been recorded, in A and B modes; 5.x,
-  6.x and the remaining compatibility modes still need live evidence.
-- TLS work and live TLS evidence are deferred (owner's decision, 2026-11-26),
-  and the next test environment does not include TLS. The six `sslmode` values,
-  client certificates and verification work offline; none has run against a real
-  certificate yet. See the
-  [deferred scope](docs/development-progress.md#deferred-scope).
+- One live server build (7.0.0) has been recorded, in PG, A and B modes; 5.x,
+  6.x, the C and D modes, HA and a thread-pool-off restart still need live
+  evidence.
+- Live TLS now covers `sslmode=require`, `verify-full` against the server CA, a
+  `RegisterTLSConfig` policy, an unrelated-root-pool failure and a mismatched
+  host name (2026-12-14). A real client-certificate pair, inline PEM material
+  from files and an encrypted `sslkey`/`sslpassword` remain unmeasured; the
+  test server does not require a client certificate. See the
+  [TLS status](docs/development-progress.md#deferred-scope).
 - Binary result format is not implemented; results are requested as text. Binary
   `COPY` is supported in both directions with raw field values. The upstream
   driver requests binary only for int2/int4/int8, bytea and uuid in the extended
@@ -324,10 +329,16 @@ than the 7.x kernel types, which the catalog probe handles.
   delivers a notification with the next response instead of waking an idle
   client, the listener sends an empty statement once a second; many listeners
   add that fixed per-second load, and the behaviour with the thread pool
-  enabled is not measured.
+  enabled is a server restriction: `LISTEN` fails with SQLSTATE 0A000, so a
+  listener needs `enable_thread_pool=off`; that path passed live on
+  2026-12-14.
 - Closing a `COPY ... TO STDOUT` reader before the end reads and discards the
   remaining data so the transaction stays usable; only a context cancel stops
   the server early.
+- In a B (MySQL) database a double-quoted token is a string, not an
+  identifier, so `CopyIn` and the listener write a simple lower-case name
+  without quotes. A name that needs quoting (mixed case, a reserved word or
+  punctuation) is not addressable through those helpers on a B database.
 - A vector is bound and read as text, which the official guide also does; a
   typed vector codec is not implemented. The OIDs of the vector family are
   resolved by `DetectVectorTypes` (or `vector_types=auto`), including a 6.x
@@ -356,15 +367,22 @@ golangci-lint run ./...
 ```
 
 The live acceptance suite runs against a disposable database when
-`OPENGAUSS_DSN` is set. TLS is not part of the live environment: run with
-`sslmode=disable` and record the TLS column as deferred. The recorded 7.0.0
-passes cover A and B compatibility modes; 5.x and 6.x still need their own
-endpoints. When the server is reachable only through a tunnel, forward a local
+`OPENGAUSS_DSN` is set. The 2026-12-14 pass ran over `sslmode=verify-full` and
+needs `OPENGAUSS_SSLROOTCERT` for the server CA; the TLS cases run only when
+that variable is set. The recorded 7.0.0 passes cover PG, A and B compatibility
+modes; 5.x and 6.x still need their own endpoints. A thread-pool server rejects
+`LISTEN`, so `TestLiveNotifications` skips there and a test that skips is not a
+pass. The live account must be able to create tables (and, for the function
+example, functions) in `public`: an openGauss database owner may still lack
+`CREATE` on the `public` schema and function creation in `public` needs
+`sysadmin`. When the server is reachable only through a tunnel, forward a local
 port to it and point the DSN at the forward: the 2026-12-09 run reached its
-server that way, and a test that skips is not a pass.
+server that way.
 
 ```sh
-OPENGAUSS_DSN="host=... user=... password=... dbname=..." go test -run '^TestLive' -v ./...
+OPENGAUSS_DSN="host=... user=... password=... dbname=..." \
+OPENGAUSS_SSLROOTCERT=/path/to/ca.crt \
+go test -run '^TestLive' -v ./...
 ```
 
 ## Documentation

@@ -19,38 +19,42 @@ func TestCopyInSQL(t *testing.T) {
 		options CopyInOptions
 		want    string
 	}{
-		{table: "logs", want: `COPY "logs" FROM STDIN`},
-		{table: "logs", columns: []string{"id", "msg"}, want: `COPY "logs" ("id", "msg") FROM STDIN`},
-		{table: "public.logs", columns: []string{"id"}, want: `COPY "public"."logs" ("id") FROM STDIN`},
+		{table: "logs", want: `COPY logs FROM STDIN`},
+		{table: "logs", columns: []string{"id", "msg"}, want: `COPY logs (id, msg) FROM STDIN`},
+		{table: "public.logs", columns: []string{"id"}, want: `COPY public.logs (id) FROM STDIN`},
 		{table: `we"ird`, want: `COPY "we""ird" FROM STDIN`},
+		// A reserved word and a mixed-case name keep their quotes, which B
+		// mode cannot address but PG and A mode can.
+		{table: "order", want: `COPY "order" FROM STDIN`},
+		{table: "Logs", want: `COPY "Logs" FROM STDIN`},
 		// CSV always states its format; other options are sent only when they
 		// differ from the CSV defaults the encoder applies.
 		{
 			table: "logs", columns: []string{"id", "msg"},
 			options: CopyInOptions{Format: CopyFormatCSV},
-			want:    `COPY "logs" ("id", "msg") FROM STDIN WITH (FORMAT csv)`,
+			want:    `COPY logs (id, msg) FROM STDIN WITH (FORMAT csv)`,
 		},
 		{
 			table: "logs", options: CopyInOptions{Format: CopyFormatCSV, Header: true},
-			want: `COPY "logs" FROM STDIN WITH (FORMAT csv, HEADER true)`,
+			want: `COPY logs FROM STDIN WITH (FORMAT csv, HEADER true)`,
 		},
 		{
 			table: "logs",
 			options: CopyInOptions{
 				Format: CopyFormatCSV, Delimiter: '|', Quote: '~', Escape: '\\', Null: "NA",
 			},
-			want: `COPY "logs" FROM STDIN WITH (FORMAT csv, DELIMITER '|', QUOTE '~', ESCAPE E'\\', NULL 'NA')`,
+			want: `COPY logs FROM STDIN WITH (FORMAT csv, DELIMITER '|', QUOTE '~', ESCAPE E'\\', NULL 'NA')`,
 		},
 		{
 			// A quote character is escaped as a doubled SQL quote.
 			table:   "logs",
 			options: CopyInOptions{Format: CopyFormatCSV, Delimiter: ';', Quote: '\''},
-			want:    `COPY "logs" FROM STDIN WITH (FORMAT csv, DELIMITER ';', QUOTE '''')`,
+			want:    `COPY logs FROM STDIN WITH (FORMAT csv, DELIMITER ';', QUOTE '''')`,
 		},
 		{
 			table: "logs", columns: []string{"id", "payload"},
 			options: CopyInOptions{Format: CopyFormatBinary},
-			want:    `COPY "logs" ("id", "payload") FROM STDIN WITH (FORMAT binary)`,
+			want:    `COPY logs (id, payload) FROM STDIN WITH (FORMAT binary)`,
 		},
 	}
 	for _, tc := range tests {
@@ -286,7 +290,7 @@ func TestCopyInStreamsRows(t *testing.T) {
 		s.sendCommandComplete("BEGIN")
 		s.sendReady(proto.TxnInTransaction)
 
-		if query := s.expectSimpleQuery(); query != `COPY "logs" ("id", "msg") FROM STDIN` {
+		if query := s.expectSimpleQuery(); query != `COPY logs (id, msg) FROM STDIN` {
 			s.fail("copy query = %q", query)
 		}
 		s.sendCopyInResponse(0, 2)
@@ -353,7 +357,7 @@ func TestCopyInBinaryStreamsRows(t *testing.T) {
 		s.sendCommandComplete("BEGIN")
 		s.sendReady(proto.TxnInTransaction)
 
-		if query := s.expectSimpleQuery(); query != `COPY "logs" ("id", "label", "payload") FROM STDIN WITH (FORMAT binary)` {
+		if query := s.expectSimpleQuery(); query != `COPY logs (id, label, payload) FROM STDIN WITH (FORMAT binary)` {
 			s.fail("copy query = %q", query)
 			return
 		}
@@ -820,7 +824,7 @@ func TestCopyInRejectsUnimplementedOptions(t *testing.T) {
 // the caller supplies itself.
 func TestCopyInCSVStreamsRows(t *testing.T) {
 	rowsCh := make(chan []string, 1)
-	const copyStatement = `COPY "logs" ("id", "msg") FROM STDIN WITH (FORMAT csv, HEADER true)`
+	const copyStatement = `COPY logs (id, msg) FROM STDIN WITH (FORMAT csv, HEADER true)`
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
 		if query := s.expectSimpleQuery(); query != "BEGIN" {
@@ -1017,7 +1021,7 @@ func TestCopyInRejectsSecondStream(t *testing.T) {
 		s.sendCommandComplete("BEGIN")
 		s.sendReady(proto.TxnInTransaction)
 
-		if query := s.expectSimpleQuery(); query != `COPY "table_a" ("x") FROM STDIN` {
+		if query := s.expectSimpleQuery(); query != `COPY table_a (x) FROM STDIN` {
 			s.fail("copy query = %q", query)
 			return
 		}
@@ -1280,7 +1284,7 @@ func TestCopyInUsesServerRowWidth(t *testing.T) {
 		s.sendReady(proto.TxnInTransaction)
 
 		// No column list: the width comes from the server's response.
-		if query := s.expectSimpleQuery(); query != `COPY "logs" FROM STDIN` {
+		if query := s.expectSimpleQuery(); query != `COPY logs FROM STDIN` {
 			s.fail("copy query = %q", query)
 			return
 		}

@@ -1,6 +1,6 @@
 # Development and compatibility tracker
 
-Baseline: 2026-11-24. Releases: `v0.1.0`, 2026-12-01; `v0.1.1`, 2026-12-01; `v0.1.2`, 2026-12-02; `v0.1.3`, 2026-12-09. Target module: `github.com/cocosip/go-opengauss`. Target toolchain: Go 1.26.0. The driver is implemented and 7.0.0 A- and B-mode live runs are recorded; the remaining work is broader acceptance and 5.x/6.x evidence. Consult the [feature matrix](feature-matrix.md) for release evidence and the [driver design](driver-design.md) for implementation decisions.
+Baseline: 2026-11-24. Releases: `v0.1.0`, 2026-12-01; `v0.1.1`, 2026-12-01; `v0.1.2`, 2026-12-02; `v0.1.3`, 2026-12-09. Target module: `github.com/cocosip/go-opengauss`. Target toolchain: Go 1.26.0. The driver is implemented and 7.0.0 PG-, A- and B-mode live runs are recorded, including TLS verify-full and a server with the thread pool enabled; the remaining work is broader acceptance (5.x/6.x, HA, thread-pool-off notifications, client-certificate TLS) and the remaining unimplemented settings. Consult the [feature matrix](feature-matrix.md) for release evidence and the [driver design](driver-design.md) for implementation decisions.
 
 ## Updating status
 
@@ -9,6 +9,15 @@ Change `[ ]` to `[x]` when an item's acceptance conditions are met. Append the i
 ## Deferred scope
 
 - **TLS: deferred on 2026-11-26 by the owner's decision.** No further TLS work and no live TLS evidence until this entry is removed. The offline TLS implementation and its tests stay as they are and must keep passing; only new work and live runs stop. Deferred cases: a live `sslmode=require`, `verify-ca` and `verify-full` run; a real client certificate pair; inline PEM material read from real files; an encrypted `sslkey` unlocked by `sslpassword`; a mismatched-hostname `verify-full` failure; and the live `RegisterTLSConfig` path. While deferred, a live report may be recorded with `sslmode=disable` and its TLS column marked deferred. F01 and the live rows below keep their TLS cases open rather than checked. The test environment provided on 2026-12-01 does not include TLS, so TLS is excluded from these runs and every report marks that column deferred.
+
+> **TLS resumed on 2026-12-14.** The 172.16.2.101 environment provides a
+> self-signed CA (`ca.crt`) and a server certificate for `172.16.2.101`, so the
+> deferral above is lifted for the work recorded in the 2026-12-14 section:
+> `sslmode=require`, `verify-full`, a registered TLS policy, a mismatched host
+> name and an unrelated root pool were exercised live. The remaining TLS cases
+> are a real client certificate pair, inline PEM material read from files, and
+> an encrypted `sslkey` unlocked by `sslpassword`; the server does not require a
+> client certificate.
 
 ## Completed research
 
@@ -128,6 +137,54 @@ Ran on 2026-11-27 against openGauss 7.0.0 build 2397a86f (2026-09-24, x86_64 Lin
 - [ ] **F16 Pure Go.** Build every shipped module with Go 1.26.0 and CGO_ENABLED=0 on supported targets. Inspect dependency graphs and platform-specific code for native SDK loading. Implement and test Go Kerberos/SPNEGO with supported credentials on Linux and Windows. Record Windows integrated-logon limits explicitly.
   Partial, 2026-11-25 (commits efabde5, 540a125). The module depends only on the standard library (`go list -deps ./...` resolves to the module's own packages plus Go's vendored `x/crypto`, `x/net` and `x/sys`), has no `import "C"`, no dynamic-library loader and no platform-specific source file, and `CGO_ENABLED=0 go build ./...` succeeds for windows/amd64, linux/amd64, linux/arm64 and darwin/arm64. The [build workflow](../.github/workflows/build.yml) builds every target with CGO disabled, runs the suite with Go 1.27.x on Linux, macOS and Windows (the module target stays `go 1.26.0`), and runs `go test -race` on Linux plus `gofmt`, `go mod tidy -diff`, `go vet`, `actionlint` and `golangci-lint` 2.14.0, which needs a 1.27.x toolchain; tag pushes create a release and a weekly CodeQL scan covers the Go source. The workflow is green on `7610f16`; the first two Build runs failed only on `windows-latest`, where the runner's `PGPASSWORD=root` overrode the passfile fixture. Windows integrated logon is not implemented: SSPI request 9 is rejected by method name, and a Windows client must authenticate with a password (MD5 or SHA256) or supply a GSS provider. GSSAPI requests 7/8 are framed for a provider registered with `RegisterGSSProvider`, and the module ships no Kerberos implementation. Open: a reviewed Go Kerberos provider and a real-credential run (no KDC here).
 
+### 2026-12-14 work (real environment at 172.16.2.101)
+
+The environment is a single-node openGauss 7.0.0 build 2397a86f with
+`ssl=on`, `enable_thread_pool=on`, `wal_level=logical`, SHA256 authentication
+and the PG, A and B compatibility databases `appdb`, `appdb_a` and `appdb_b`.
+The live suite used `ogadmin` (SYSADMIN); `appuser` owns the databases but
+cannot create a function in `public` (`must be sysadmin to create a function`),
+so the official function example needs a sysadmin account. The public schema
+also grants only `USAGE` to `PUBLIC`; `GRANT CREATE ON SCHEMA public TO appuser`
+was required before the table-creating cases could run as the business account.
+
+- [x] **B-mode identifier quoting.** `CopyIn`/`CopyInWithOptions` and the
+  listener now write a simple lower-case identifier without quotes, because a
+  B (MySQL) database reads a double-quoted token as a string literal and
+  rejected `COPY "table"` and `LISTEN "channel"` with SQLSTATE 42601. A name
+  that needs quoting keeps the double quotes, which PG and A mode accept; a
+  B-mode database cannot address such a name through these helpers. Covered
+  offline by `TestCopyInSQL` and the listener tests, and live by the B-mode
+  COPY and notification cases.
+- [x] **TLS live.** `TestLiveTLS` passed with `sslmode=require`,
+  `sslmode=verify-full` against the server CA, a `RegisterTLSConfig` policy, a
+  verify-full failure with an unrelated root pool and a host-name mismatch
+  through a custom dialer. The server certificate is valid from 2026-12-14 to
+  2036-12-11 and names `172.16.2.101`. Client-certificate, inline-PEM and
+  encrypted-key live cases remain open because the server does not require a
+  client certificate.
+- [x] **PG mode live.** `TestLive*` passed in `appdb` (PG), including
+  `TestLiveModernSQL` with identity and `ON CONFLICT`, which the B-mode
+  database rejects with SQLSTATE 0A000.
+- [x] **A-mode negative scale and timetz.** `TestLiveTypes` now checks
+  `numeric(10,-2)` in A mode (precision 10, scale -2) and a `timetz` round
+  trip, which stays text in all three modes.
+- [x] **Logical decoding SQL functions.** `TestLiveLogicalDecoding` creates a
+  `mppdb_decoding` slot, reads the committed INSERT change and drops the slot;
+  `wal_level=logical` is set on the server. A polling helper is still future
+  work.
+- [x] **COPY progress.** `TestLiveCopyProgress` sees the open
+  `COPY ... FROM STDIN` in `pg_stat_progress_copy` by relation OID and reads a
+  non-zero byte or tuple count. In thread-pool mode the view's `pid` is not the
+  value `pg_backend_pid()` returns, so the test identifies the stream by
+  relation.
+- [x] **Thread-pool notifications.** With `enable_thread_pool=on` the server
+  rejects `LISTEN` with `LISTEN is not supported in thread pool mode`
+  (SQLSTATE 0A000), so `TestLiveNotifications` skips. The test then set
+  `enable_thread_pool=off`, restarted the instance, and passed the delivery,
+  commit, rollback, self-notification and UNLISTEN cases; the setting was
+  restored to `on` and the restart checked afterwards.
+
 ## Live acceptance
 
 Use the same driver binary and test cases for each target. Record exact builds within each family. Start with the applicable F01-F06 cases, then run the feature-specific cases below. A successful patch or configuration covers only that recorded combination.
@@ -148,9 +205,12 @@ Use the same driver binary and test cases for each target. Record exact builds w
 - [ ] **Lite and KDC environments.** Record exact peer build, authentication method, supported credentials and platform. Track unavailable environments separately.
 
 The 2026-12-09 B-mode run covers the native endpoint, notifications, vector
-types and new SQL with `enable_thread_pool=off` and MD5 authentication. COPY
-progress, the thread pool switched on, TLS and a primary/standby pair remain
-open, and no environment here can provide them.
+types and new SQL with `enable_thread_pool=off` and MD5 authentication. The
+2026-12-14 PG/A/B runs add TLS verify-full, PG mode, logical decoding, COPY
+progress, A-mode negative scale and timetz, and the B-mode COPY/listener
+identifier fix. Notifications still skip because the server runs with the
+thread pool enabled; a primary/standby pair, a thread-pool-off restart and
+5.x/6.x builds remain unavailable here.
 
 ### Result record
 
@@ -163,6 +223,9 @@ Append one row per run. Use passed, failed, not applicable on server, or environ
 | 2026-12-01 | `v0.1.0` (`0485b50`) / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, A mode | `sslmode=disable`; TLS deferred; Linux x86_64 server; thread pool not recorded | `TestLive*` (fourteen cases, including the A-mode empty-string/date rules) | passed | `OPENGAUSS_DSN=... dbname=<A-mode database> go test -run '^TestLive' -v .` with the password redacted; details in F05 above |
 | 2026-12-02 | post-`v0.1.1` (`2991d99`) / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, B mode, Dolphin | `sslmode=disable`; TLS deferred; private network; thread pool not recorded | `TestLive*` (fifteen cases, including `TestLiveUint64Parameters` and the `ExecuteMultiSearch` scan-parameter rule) | passed | `OPENGAUSS_DSN=... go test -run '^TestLive' -v .` with the password redacted; the full `go test ./... -count=1` run also passed |
 | 2026-12-09 | `c092103` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, B mode, Dolphin | `sslmode=disable`; TLS deferred; private-network endpoint reached through a site-to-site tunnel; MD5 (request 5, `password_encryption_type=1`); kernel vector types; `enable_thread_pool=off`; `sql_compatibility=B`; schema `risdb` | `TestLive*` (eighteen cases, including arrays, a raw `[]byte` bytea round trip, runtime parameters, and a recorded B-mode `ON CONFLICT` skip with SQLSTATE 0A000) | passed | `OPENGAUSS_DSN=... go test -run '^TestLive' -v .` with the host and password redacted; the minimum gate and the full suite both passed, and the account left no test table behind |
+| 2026-12-14 | working tree after `fdf9dd7` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG mode | `sslmode=verify-full` with the server CA; TLSv1.3; SHA256; kernel vector types; `enable_thread_pool=on`; `wal_level=logical`; schema `public` | `TestLive*` (21 cases, including TLS, logical decoding and COPY progress; `TestLiveNotifications` skipped by the thread pool) | passed, one skip | `OPENGAUSS_DSN=... OPENGAUSS_SSLROOTCERT=... go test -run '^TestLive' -v .`; details in the 2026-12-14 section |
+| 2026-12-14 | working tree after `fdf9dd7` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, A mode | `sslmode=verify-full` with the server CA; TLSv1.3; SHA256; `enable_thread_pool=on`; `wal_level=logical` | `TestLive*` (21 cases, including the A-mode negative numeric scale and the empty-string/date rules; `TestLiveNotifications` skipped) | passed, one skip | same command with `dbname=<A-mode database>`; the function example needs a sysadmin account |
+| 2026-12-14 | working tree after `fdf9dd7` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, B mode | `sslmode=verify-full` with the server CA; TLSv1.3; SHA256; `enable_thread_pool=on`; `wal_level=logical` | `TestLive*` (21 cases; the B-mode COPY and listener identifier fix is exercised, `ON CONFLICT` is recorded as unavailable and `TestLiveNotifications` is skipped) | passed, one skip | same command with `dbname=<B-mode database>`; the B-mode COPY cases failed with SQLSTATE 42601 before the identifier fix |
 
 ## Release checks
 

@@ -4,6 +4,44 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
+## Unreleased
+
+### Fixed
+
+- **B-mode COPY and listener identifiers.** `CopyIn`/`CopyInWithOptions` and
+  `Listener` now write a simple lower-case identifier without double quotes,
+  because a B (MySQL) database reads `"name"` as a string literal and rejected
+  `COPY "table"` and `LISTEN "channel"` with SQLSTATE 42601. A name that needs
+  quoting (mixed case, a reserved word or punctuation) keeps the standard
+  double quotes, which PG and A mode accept; a B-mode database cannot address
+  such a name through these helpers. Covered by `TestCopyInSQL` and the
+  listener tests, and by the 2026-12-14 B-mode live run.
+
+### Added
+
+- **Live TLS acceptance.** `TestLiveTLS` connects with `sslmode=require`,
+  `verify-full` against the server CA, a `RegisterTLSConfig` policy and a
+  custom dialer; it also proves that an unrelated root pool and a mismatched
+  host name are rejected. Run it with `OPENGAUSS_SSLROOTCERT` set to the CA
+  PEM; the 2026-12-14 run passed on openGauss 7.0.0 build 2397a86f.
+- **Logical decoding and COPY progress.** `TestLiveLogicalDecoding` creates an
+  `mppdb_decoding` slot, reads a committed INSERT and drops the slot through
+  the SQL function interface. `TestLiveCopyProgress` observes an open
+  `COPY ... FROM STDIN` in `pg_stat_progress_copy` by relation OID. Both passed
+  on the 2026-12-14 server, which runs with `wal_level=logical`.
+- **A-mode negative scale and `timetz`.** `TestLiveTypes` checks
+  `numeric(10,-2)` metadata in A mode and the text round trip of
+  `time with time zone` in all modes.
+
+### Changed
+
+- `TestLiveNotifications` skips when the server rejects `LISTEN` because
+  `enable_thread_pool=on` (SQLSTATE 0A000), and the B-mode `"char"` check is
+  skipped because B mode cannot name the internal type through double quotes.
+  The run then disabled the thread pool, passed the notification cases,
+  restored the setting and recorded the PG, A and B runs over TLS in the live
+  acceptance tracker.
+
 ## v0.1.3 — 2026-12-09
 
 Released from the tree that passed the eighteen-case live suite on openGauss

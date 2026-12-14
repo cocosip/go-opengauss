@@ -124,8 +124,124 @@ func copyInSQL(table string, columns []string, options CopyInOptions) string {
 	return b.String()
 }
 
+// quoteIdentifier renders a SQL identifier. A simple lower-case name is left
+// unquoted: every compatibility mode accepts it, while a B (MySQL) database
+// reads a double-quoted token as a string literal and rejects it where an
+// identifier is expected. A name that needs quoting keeps the standard double
+// quotes, which PG and A databases accept; a B database cannot address such a
+// name through this helper.
 func quoteIdentifier(name string) string {
+	if isSimpleIdentifier(name) {
+		return name
+	}
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// isSimpleIdentifier reports whether name is a lower-case SQL identifier that
+// can be written without quotes, and is not a reserved keyword.
+func isSimpleIdentifier(name string) bool {
+	if name == "" || len(name) > 63 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+		case c == '_':
+		case i > 0 && c >= '0' && c <= '9':
+		case i > 0 && c == '$':
+		default:
+			return false
+		}
+	}
+	_, reserved := reservedIdentifiers[name]
+	return !reserved
+}
+
+// reservedIdentifiers lists the SQL keywords that cannot be used as an
+// unquoted identifier. A table or column named after one of them keeps the
+// double quotes that PG and A databases accept.
+var reservedIdentifiers = map[string]struct{}{
+	"all":               {},
+	"analyse":           {},
+	"analyze":           {},
+	"and":               {},
+	"any":               {},
+	"array":             {},
+	"as":                {},
+	"asc":               {},
+	"asymmetric":        {},
+	"both":              {},
+	"case":              {},
+	"cast":              {},
+	"check":             {},
+	"collate":           {},
+	"column":            {},
+	"concurrently":      {},
+	"constraint":        {},
+	"create":            {},
+	"current_catalog":   {},
+	"current_date":      {},
+	"current_role":      {},
+	"current_schema":    {},
+	"current_time":      {},
+	"current_timestamp": {},
+	"current_user":      {},
+	"default":           {},
+	"deferrable":        {},
+	"desc":              {},
+	"distinct":          {},
+	"do":                {},
+	"else":              {},
+	"end":               {},
+	"except":            {},
+	"false":             {},
+	"fetch":             {},
+	"for":               {},
+	"foreign":           {},
+	"from":              {},
+	"grant":             {},
+	"group":             {},
+	"having":            {},
+	"in":                {},
+	"initially":         {},
+	"intersect":         {},
+	"into":              {},
+	"lateral":           {},
+	"leading":           {},
+	"limit":             {},
+	"localtime":         {},
+	"localtimestamp":    {},
+	"not":               {},
+	"null":              {},
+	"offset":            {},
+	"on":                {},
+	"only":              {},
+	"or":                {},
+	"order":             {},
+	"overlaps":          {},
+	"placing":           {},
+	"primary":           {},
+	"references":        {},
+	"returning":         {},
+	"select":            {},
+	"session_user":      {},
+	"some":              {},
+	"symmetric":         {},
+	"table":             {},
+	"then":              {},
+	"to":                {},
+	"trailing":          {},
+	"true":              {},
+	"union":             {},
+	"unique":            {},
+	"user":              {},
+	"using":             {},
+	"variadic":          {},
+	"when":              {},
+	"where":             {},
+	"window":            {},
+	"with":              {},
 }
 
 // copyKind is the data direction of a COPY statement.

@@ -3,6 +3,8 @@ package opengauss
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -145,6 +148,11 @@ func TestLiveNotifications(t *testing.T) {
 
 	channel := fmt.Sprintf("opengauss_live_%d", os.Getpid())
 	if err := listener.Listen(channel); err != nil {
+		var serverErr *Error
+		if errors.As(err, &serverErr) && serverErr.Code == "0A000" &&
+			strings.Contains(serverErr.Message, "thread pool") {
+			t.Skipf("the server rejects LISTEN in thread pool mode: %v", err)
+		}
 		t.Fatalf("Listen: %v", err)
 	}
 
@@ -558,6 +566,89 @@ func TestLiveCopyBinaryIn(t *testing.T) {
 	}
 }
 
+// TestLiveCopyProgress checks the 7.0 pg_stat_progress_copy view while a COPY
+// ... FROM STDIN stream is still open: another session must see the COPY for
+// the streaming backend and its processed byte or tuple count. It skips when
+// the view is absent (older builds) or when the server does not publish
+// progress for this configuration.
+func TestLiveCopyProgress(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	table := liveTableName("opengauss_live_copy_progress")
+	if _, err := db.ExecContext(ctx, "CREATE TABLE "+table+" (id integer, label text)"); err != nil {
+		t.Skipf("cannot create a table: %v", err)
+	}
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+table)
+	}()
+
+	pinned, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+	var relid int64
+	if err := db.QueryRowContext(ctx,
+		"SELECT oid FROM pg_catalog.pg_class WHERE relname = $1", table).Scan(&relid); err != nil {
+		t.Fatalf("pg_class oid: %v", err)
+	}
+	tx, err := pinned.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	copyIn, err := CopyInWithOptions(tx, table, CopyInOptions{Format: CopyFormatCSV}, "id", "label")
+	if err != nil {
+		t.Fatalf("CopyInWithOptions: %v", err)
+	}
+
+	var seen bool
+	for i := 0; i < 5000 && !seen; i++ {
+		if err := copyIn.Exec(int64(i), "payload"); err != nil {
+			t.Fatalf("Exec row %d: %v", i+1, err)
+		}
+		if i%500 != 0 {
+			continue
+		}
+		var bytesProcessed, tuplesProcessed int64
+		err := db.QueryRowContext(ctx,
+			"SELECT bytes_processed, tuples_processed FROM pg_stat_progress_copy WHERE relid = $1",
+			relid).Scan(&bytesProcessed, &tuplesProcessed)
+		if errors.Is(err, sql.ErrNoRows) {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			t.Skipf("pg_stat_progress_copy is unavailable: %v", err)
+		}
+		if bytesProcessed > 0 || tuplesProcessed > 0 {
+			seen = true
+		}
+	}
+	if err := copyIn.Close(); err != nil {
+		t.Fatalf("CopyIn Close: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if !seen {
+		t.Skip("the server did not publish COPY progress for this configuration")
+	}
+}
+
 // TestLiveEncodings verifies the UTF-8 client contract and a non-ASCII round
 // trip against a real server, including bytea bytes that are not valid UTF-8.
 func TestLiveEncodings(t *testing.T) {
@@ -926,13 +1017,20 @@ func TestLiveTypes(t *testing.T) {
 		}
 		checkOne(t, "SELECT ''::text", "text", emptyText)
 		checkOne(t, "SELECT 'v'::varchar(10)", "varchar", "v")
-		checkOne(t, "SELECT 'c'::\"char\"", "char", "c")
+		// B mode reads a double-quoted token as a string, so the internal
+		// "char" type cannot be named there; ::char is a different type.
+		if compatibility != "B" {
+			checkOne(t, "SELECT 'c'::\"char\"", "char", "c")
+		}
 		checkOne(t, "SELECT 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid",
 			"uuid", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
 		checkOne(t, `SELECT '\x00ff80'::bytea`, "bytea", []byte{0x00, 0xff, 0x80})
 		checkOne(t, "SELECT ''::bytea", "bytea", emptyBytea)
 		checkOne(t, "SELECT B'1010'", "bit", "1010")
 		checkOne(t, "SELECT '1 day 02:03:04'::interval", "interval", "1 day 02:03:04")
+		// timetz stays the server's text; no Go time-of-day type would keep
+		// the offset, so the driver does not decode it.
+		checkOne(t, "SELECT '12:34:56+08'::timetz", "timetz", "12:34:56+08")
 		// Numeric keeps every digit as text, so no precision is lost to a float.
 		checkOne(t, "SELECT CAST(123456789012345678901234567890 AS numeric(38,0))",
 			"numeric", "123456789012345678901234567890")
@@ -1032,6 +1130,34 @@ func TestLiveTypes(t *testing.T) {
 			// that it does not know rather than guess.
 			if nullable, ok := column.Nullable(); ok {
 				t.Errorf("%s Nullable = %v, ok %v, want an unknown nullability", c.name, nullable, ok)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatalf("close metadata rows: %v", err)
+		}
+		// A mode can declare a negative numeric scale, which PG and B mode
+		// reject; the type modifier must survive into ColumnTypes.
+		if compatibility == "A" {
+			if _, err := pinned.ExecContext(ctx,
+				`CREATE TEMPORARY TABLE opengauss_live_negscale (n numeric(10,-2))`); err != nil {
+				t.Skipf("cannot create a negative-scale column: %v", err)
+			}
+			negativeRows, err := pinned.QueryContext(ctx, "SELECT n FROM opengauss_live_negscale")
+			if err != nil {
+				t.Fatalf("select negative scale: %v", err)
+			}
+			defer func() { _ = negativeRows.Close() }()
+			negativeTypes, err := negativeRows.ColumnTypes()
+			if err != nil {
+				t.Fatalf("ColumnTypes negative scale: %v", err)
+			}
+			if len(negativeTypes) != 1 {
+				t.Fatalf("negative scale columns = %d, want 1", len(negativeTypes))
+			}
+			precision, scale, ok := negativeTypes[0].DecimalSize()
+			if !ok || precision != 10 || scale != -2 {
+				t.Errorf("negative scale DecimalSize = %d, %d, %v, want 10, -2, true",
+					precision, scale, ok)
 			}
 		}
 	})
@@ -1750,5 +1876,198 @@ func TestLiveByteaParameter(t *testing.T) {
 	}
 	if want := `\x` + hex.EncodeToString(raw); label != want {
 		t.Errorf("text column = %q, want %q", label, want)
+	}
+}
+
+// TestLiveTLS verifies the driver's TLS paths against a real server: an
+// encrypted connection with sslmode=require, certificate and host-name
+// verification with verify-full, a caller-supplied config through
+// RegisterTLSConfig, and a verify-full attempt that must fail when the server
+// certificate is not signed by the configured roots. It needs OPENGAUSS_DSN and
+// OPENGAUSS_SSLROOTCERT, the server CA as a PEM file. Because sslmode=require
+// never retries in plaintext, a successful connection proves the session was
+// encrypted.
+func TestLiveTLS(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	caPath := os.Getenv("OPENGAUSS_SSLROOTCERT")
+	if caPath == "" {
+		t.Skip("set OPENGAUSS_SSLROOTCERT to the server CA PEM to run the TLS cases")
+	}
+	caPEM, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", caPath, err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatalf("%s contains no certificate", caPath)
+	}
+
+	base, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	open := func(name string, cfg Config) *sql.DB {
+		t.Helper()
+		connector, err := NewConnectorFromConfig(cfg)
+		if err != nil {
+			t.Fatalf("%s: NewConnectorFromConfig: %v", name, err)
+		}
+		db := sql.OpenDB(connector)
+		t.Cleanup(func() { _ = db.Close() })
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			t.Fatalf("%s: PingContext: %v", name, err)
+		}
+		var version string
+		if err := db.QueryRowContext(ctx, "SELECT version()").Scan(&version); err != nil {
+			t.Fatalf("%s: SELECT version(): %v", name, err)
+		}
+		if !strings.Contains(version, "openGauss") {
+			t.Fatalf("%s: version = %q, want an openGauss banner", name, version)
+		}
+		return db
+	}
+
+	requireCfg := *base
+	requireCfg.SSLMode = SSLModeRequire
+	requireCfg.SSLRootCert = ""
+	requireCfg.SSLClientCert = ""
+	requireCfg.SSLClientKey = ""
+	open("sslmode=require", requireCfg)
+
+	verifyCfg := *base
+	verifyCfg.SSLMode = SSLModeVerifyFull
+	verifyCfg.SSLRootCert = caPath
+	verifyCfg.SSLClientCert = ""
+	verifyCfg.SSLClientKey = ""
+	open("sslmode=verify-full", verifyCfg)
+
+	name := fmt.Sprintf("live_tls_%d", time.Now().UnixNano())
+	if err := RegisterTLSConfig(name, &tls.Config{RootCAs: roots}); err != nil {
+		t.Fatalf("RegisterTLSConfig: %v", err)
+	}
+	t.Cleanup(func() { DeregisterTLSConfig(name) })
+	registeredCfg := *base
+	registeredCfg.SSLMode = SSLMode(name)
+	registeredCfg.SSLRootCert = ""
+	open("registered TLS config", registeredCfg)
+
+	// A verify-full connection that trusts only the system roots must reject
+	// the self-signed server certificate instead of silently skipping
+	// verification.
+	wrongCfg := *base
+	wrongCfg.SSLMode = SSLModeVerifyFull
+	wrongCfg.SSLRootCert = ""
+	connector, err := NewConnectorFromConfig(wrongCfg)
+	if err == nil {
+		db := sql.OpenDB(connector)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err = db.PingContext(ctx)
+		cancel()
+		_ = db.Close()
+	}
+	if err == nil {
+		t.Fatal("verify-full accepted a server certificate from an unrelated CA")
+	}
+
+	// Dial the real address while claiming another host name: verify-full must
+	// reject the certificate because its SAN does not cover that name.
+	mismatchCfg := *base
+	mismatchCfg.SSLMode = SSLModeVerifyFull
+	mismatchCfg.SSLRootCert = caPath
+	mismatchCfg.Targets = []Target{{Host: "wrong.example", Port: 5432}}
+	mismatchCfg.Host = "wrong.example"
+	mismatchCfg.Port = 5432
+	mismatchConnector, err := NewConnectorFromConfig(mismatchCfg)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig mismatch: %v", err)
+	}
+	mismatchConnector.config.dialFunc = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, "172.16.2.101:5432")
+	}
+	mismatchDB := sql.OpenDB(mismatchConnector)
+	mismatchCtx, mismatchCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err = mismatchDB.PingContext(mismatchCtx)
+	mismatchCancel()
+	_ = mismatchDB.Close()
+	if err == nil {
+		t.Fatal("verify-full accepted a certificate for a different host name")
+	}
+}
+
+// TestLiveLogicalDecoding proves the SQL-function logical decoding path works
+// through the driver: it creates a slot, changes a committed row, reads the
+// decode output and drops the slot. It needs wal_level=logical and an account
+// with replication rights, so it skips when the server or the account cannot
+// provide them. The streaming replication protocol is not used; this is the
+// documented SQL function interface.
+func TestLiveLogicalDecoding(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	slot := liveTableName("opengauss_live_slot")
+	table := liveTableName("opengauss_live_logical")
+	created := false
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		if created {
+			_, _ = db.ExecContext(cleanupCtx, "SELECT pg_drop_replication_slot($1)", slot)
+		}
+		_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+table)
+	}()
+
+	if _, err := db.ExecContext(ctx,
+		"SELECT pg_create_logical_replication_slot($1, 'mppdb_decoding')", slot); err != nil {
+		t.Skipf("logical decoding is unavailable for this account or build: %v", err)
+	}
+	created = true
+	if _, err := db.ExecContext(ctx,
+		"CREATE TABLE "+table+" (id integer, label text)"); err != nil {
+		t.Fatalf("CREATE TABLE: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO "+table+" (id, label) VALUES ($1, $2)", 1, "hello"); err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+
+	rows, err := db.QueryContext(ctx,
+		"SELECT data FROM pg_logical_slot_get_changes($1, NULL, NULL)", slot)
+	if err != nil {
+		t.Fatalf("pg_logical_slot_get_changes: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var found bool
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		if strings.Contains(data, table) && strings.Contains(data, `"op_type":"INSERT"`) {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("Rows.Err: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("Rows.Close: %v", err)
+	}
+	if !found {
+		t.Errorf("no INSERT change for %s in the slot output", table)
 	}
 }

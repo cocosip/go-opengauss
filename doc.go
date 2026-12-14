@@ -157,6 +157,12 @@
 // it states, and an option the encoder cannot write is refused when the
 // statement is prepared.
 //
+// A table, column or listener channel name that is a simple lower-case
+// identifier is written without quotes, because a B (MySQL) database reads a
+// double-quoted token as a string. A name that needs quoting keeps the
+// standard double quotes, which PG and A mode accept; a B-mode database cannot
+// address such a name through these helpers.
+//
 // The inverse direction is read through QueryContext: a COPY ... TO STDOUT
 // statement returns rows whose columns are reported as column1..columnN and
 // whose values are strings, with NULL as nil. The default text format and CSV
