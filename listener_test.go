@@ -163,6 +163,29 @@ func TestListenerCommandsQuoteNamesAndPayloads(t *testing.T) {
 	}
 }
 
+func TestListenerCommandsQuoteNamesInBMode(t *testing.T) {
+	const channel = "odd name"
+	server := newFakeServer(t, func(s *fakeSession) {
+		s.compat = "B"
+		s.completeStartup(nil)
+		s.expectQuery("LISTEN `odd name`")
+		s.expectQuery("UNLISTEN `odd name`")
+		s.expectQuery("NOTIFY `odd name`, E'hi'")
+		s.expectType(proto.MsgTerminate)
+	})
+
+	listener := newTestListener(t, testDSN(server, ""), nil)
+	if err := listener.Listen(channel); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	if err := listener.Unlisten(channel); err != nil {
+		t.Fatalf("Unlisten: %v", err)
+	}
+	if err := listener.Notify(channel, "hi"); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+}
+
 func TestListenerReconnectsAndRegistersChannelsAgain(t *testing.T) {
 	var connections atomic.Int32
 	server := newFakeServer(t, func(s *fakeSession) {
@@ -258,6 +281,7 @@ func TestListenerRejectsInvalidChannelNames(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
 		// The rejected commands must never reach the server.
+		s.expectCompatibilityProbe()
 		s.expectType(proto.MsgTerminate)
 	})
 
@@ -279,6 +303,7 @@ func TestListenerRejectsInvalidChannelNames(t *testing.T) {
 func TestListenerCloseEndsSessionAndCommands(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.completeStartup(nil)
+		s.expectCompatibilityProbe()
 		s.expectType(proto.MsgTerminate)
 	})
 

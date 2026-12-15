@@ -19,6 +19,7 @@ type column struct {
 	name    string
 	oid     int32
 	typeMod int32
+	format  int16
 }
 
 type rows struct {
@@ -210,8 +211,10 @@ func (r *rows) Next(dest []driver.Value) error {
 				r.finish()
 				return r.conn.encodingErr
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Asynchronous messages carry no column data.
+		case proto.MsgNoticeResponse:
+			r.conn.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Asynchronous notifications carry no column data.
 		case proto.MsgCopyInResponse, proto.MsgCopyOutResponse, proto.MsgCopyBothResponse:
 			r.conn.bad = true
 			r.done = true
@@ -246,7 +249,17 @@ func (r *rows) scanRow(body []byte, dest []driver.Value) error {
 			dest[i] = nil
 			continue
 		}
-		dest[i] = oid.Decode(r.columns[i].oid, rb.Bytes(int(length)))
+		field := rb.Bytes(int(length))
+		if r.columns[i].format == 1 {
+			decoded, err := oid.DecodeBinary(r.columns[i].oid, field)
+			if err != nil {
+				r.conn.bad = true
+				return err
+			}
+			dest[i] = decoded
+		} else {
+			dest[i] = oid.Decode(r.columns[i].oid, field)
+		}
 		if rb.Err != nil {
 			break
 		}
@@ -280,12 +293,10 @@ func parseRowDescription(body []byte) ([]column, error) {
 		if r.Err != nil {
 			return nil, proto.ErrMalformedMessage
 		}
-		// The driver always requests text results. A binary column would be
-		// decoded as text and silently produce wrong values, so refuse it.
-		if format != 0 {
-			return nil, fmt.Errorf("opengauss: result column %q uses binary format, which this driver does not request", name)
+		if format != 0 && format != 1 {
+			return nil, fmt.Errorf("opengauss: result column %q uses unknown format %d", name, format)
 		}
-		columns = append(columns, column{name: name, oid: typeOID, typeMod: typeMod})
+		columns = append(columns, column{name: name, oid: typeOID, typeMod: typeMod, format: format})
 	}
 	if r.Err != nil {
 		return nil, proto.ErrMalformedMessage

@@ -80,6 +80,32 @@ func TestCopyInSQL(t *testing.T) {
 	}
 }
 
+func TestCopyInSQLIdentifierModes(t *testing.T) {
+	tests := []struct {
+		mode    string
+		table   string
+		columns []string
+		want    string
+	}{
+		{mode: "PG", table: "Order", columns: []string{"select", "Mixed"},
+			want: `COPY "Order" ("select", "Mixed") FROM STDIN`},
+		{mode: "A", table: "Order", columns: []string{"select"},
+			want: `COPY "Order" ("select") FROM STDIN`},
+		{mode: "B", table: "Order", columns: []string{"select", "Mixed"},
+			want: "COPY `Order` (`select`, `Mixed`) FROM STDIN"},
+		{mode: "B", table: "logs", columns: []string{"id"},
+			want: `COPY logs (id) FROM STDIN`},
+		{mode: "B", table: "we`ird",
+			want: "COPY `we``ird` FROM STDIN"},
+	}
+	for _, tc := range tests {
+		if got := copyInSQLWithMode(tc.mode, tc.table, tc.columns, CopyInOptions{}); got != tc.want {
+			t.Errorf("copyInSQLWithMode(%q, %q, %v) = %q, want %q",
+				tc.mode, tc.table, tc.columns, got, tc.want)
+		}
+	}
+}
+
 func TestCopyDirection(t *testing.T) {
 	tests := []struct {
 		statement string

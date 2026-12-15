@@ -159,9 +159,9 @@
 //
 // A table, column or listener channel name that is a simple lower-case
 // identifier is written without quotes, because a B (MySQL) database reads a
-// double-quoted token as a string. A name that needs quoting keeps the
-// standard double quotes, which PG and A mode accept; a B-mode database cannot
-// address such a name through these helpers.
+// double-quoted token as a string. A name that needs quoting triggers one
+// sql_compatibility probe: B mode gets backticks and PG/A mode keeps the
+// standard double quotes. A simple name never pays for the probe.
 //
 // The inverse direction is read through QueryContext: a COPY ... TO STDOUT
 // statement returns rows whose columns are reported as column1..columnN and
@@ -187,4 +187,67 @@
 // from the caller's pool, applies scan parameters such as hnsw_ef_search to
 // each pinned session, restores them afterwards, preserves the input order and
 // reports a failure per argument set.
+//
+// # NOTICE messages
+//
+// Config.NoticeHandler receives NOTICE and WARNING messages on pooled
+// connections. It is nil by default, which discards them as before. Assign it
+// on a Config and build the Connector with NewConnectorFromConfig; a DSN
+// cannot carry the callback. The handler runs on the connection's reading
+// goroutine, so it must return quickly and must not use the same connection.
+// Listener has its own SetNoticeHandler for its dedicated session.
+//
+// # Logical replication
+//
+// CreateLogicalSlot, DropLogicalSlot, ReadLogicalChanges and
+// PeekLogicalChanges wrap the documented SQL logical decoding functions.
+// They are ordinary SQL calls on a *sql.DB, not the streaming replication
+// protocol: the server needs wal_level=logical, a free slot and an account
+// with replication rights. ReadLogicalChanges consumes the slot's changes;
+// PeekLogicalChanges leaves them for the next read. The plugin's output stays
+// text in LogicalChange.Data (mppdb_decoding returns BEGIN/JSON/COMMIT lines,
+// wal2json returns JSON).
+//
+// # Quoting helpers
+//
+// QuoteIdentifier returns a standard double-quoted identifier and QuoteLiteral
+// an E-string literal. A B-mode database reads a double-quoted identifier as
+// a string, so a caller that targets B mode must use backticks itself; the
+// driver's own CopyIn and Listener helpers select backticks after probing
+// sql_compatibility.
+//
+// # Binary results
+//
+// Config.PreparedBinaryResults asks for the server's binary result format on
+// prepared statements for int2, int4, int8, bytea and uuid. One-shot queries
+// and unsupported types stay in text format, and the decoded Go values are
+// the same as the text path (int64, []byte and the canonical uuid string).
+//
+// # Logging
+//
+// Config.Logger is a *slog.Logger; nil (the default) keeps the driver silent.
+// It is copied to each physical connection and records connection lifecycle,
+// prepare, query and command events with the driver name, backend connection
+// id, stage, duration and SQLSTATE. Passwords, DSN text and SQL text are never
+// logged. Assign it before NewConnectorFromConfig; a DSN cannot carry it.
+//
+// # Capability discovery
+//
+// DetectCapabilities returns a per-session report with each capability in
+// available, unavailable or unknown state plus its evidence: server version,
+// hstore, vector types, logical decoding, LISTEN/NOTIFY and COPY progress.
+// The report is cached on the physical connection. Missing catalog privileges
+// leave a capability unknown; a transaction or open COPY stream is refused
+// before probing. LogicalDecoding describes wal_level and
+// max_replication_slots, not whether the current account may create a slot.
+//
+// # hstore and null time
+//
+// The hstore subpackage's Hstore implements sql.Scanner and driver.Valuer for
+// the server's hstore text representation; a nil Map is SQL NULL and an empty
+// Map is an empty hstore. NullTime is the nullable time.Time scanner/valuer.
+// EnableInfinityTs maps the server's infinity and -infinity timestamp text to
+// Go times on decode and encode; FormatTimestamp and ParseTimestamp expose the
+// server's timestamp text format. Without EnableInfinityTs, infinity and BC
+// timestamp text stays text rather than being guessed.
 package opengauss

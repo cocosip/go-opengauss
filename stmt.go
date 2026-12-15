@@ -5,6 +5,10 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/cocosip/go-opengauss/internal/oid"
 	"github.com/cocosip/go-opengauss/internal/proto"
 )
 
@@ -14,6 +18,7 @@ type stmt struct {
 	conn       *conn
 	name       string
 	paramCount int
+	columns    []column
 	closed     bool
 }
 
@@ -24,7 +29,20 @@ func (c *conn) Prepare(statement string) (driver.Stmt, error) {
 
 // PrepareContext parses and describes statement so parameter count and type
 // inference are resolved before the first execution.
-func (c *conn) PrepareContext(ctx context.Context, statement string) (driver.Stmt, error) {
+func (c *conn) PrepareContext(ctx context.Context, statement string) (prepared driver.Stmt, err error) {
+	start := time.Now()
+	if c.logEnabled(ctx, slog.LevelDebug) {
+		c.logAttrs(ctx, slog.LevelDebug, "prepare started", operationAttrs("prepare", start)...)
+	}
+	defer func() {
+		if err != nil {
+			c.logOperationError(ctx, "prepare failed", "prepare", start, err)
+			return
+		}
+		if c.logEnabled(ctx, slog.LevelDebug) {
+			c.logAttrs(ctx, slog.LevelDebug, "prepare completed", operationAttrs("prepare", start)...)
+		}
+	}()
 	if err := validateQuery(statement); err != nil {
 		return nil, err
 	}
@@ -75,19 +93,20 @@ func (c *conn) PrepareContext(ctx context.Context, statement string) (driver.Stm
 		return nil, c.wrapIOError(ctx, "prepare", err)
 	}
 
-	paramCount, err := c.readPrepareResult()
+	paramCount, columns, err := c.readPrepareResult()
 	if err != nil {
 		return nil, c.wrapIOError(ctx, "prepare", err)
 	}
-	return &stmt{conn: c, name: name, paramCount: paramCount}, nil
+	return &stmt{conn: c, name: name, paramCount: paramCount, columns: columns}, nil
 }
 
-func (c *conn) readPrepareResult() (int, error) {
+func (c *conn) readPrepareResult() (int, []column, error) {
 	paramCount := 0
+	var columns []column
 	for {
 		typ, body, err := c.recv()
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		switch typ {
 		case proto.MsgParseComplete:
@@ -100,34 +119,38 @@ func (c *conn) readPrepareResult() (int, error) {
 			}
 			if r.Err != nil {
 				c.bad = true
-				return 0, r.Err
+				return 0, nil, r.Err
 			}
 		case proto.MsgRowDescription:
-			if _, err := parseRowDescription(body); err != nil {
+			described, err := parseRowDescription(body)
+			if err != nil {
 				c.bad = true
-				return 0, err
+				return 0, nil, err
 			}
+			columns = described
 		case proto.MsgNoData:
 			// The statement returns no rows.
 		case proto.MsgReadyForQuery:
 			c.setTxnStatus(body)
-			return paramCount, nil
+			return paramCount, columns, nil
 		case proto.MsgErrorResponse:
 			serverErr := parseErrorResponse(body)
 			if err := c.drainUntilReady(); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
-			return 0, serverErr
+			return 0, nil, serverErr
 		case proto.MsgParameterStatus:
 			c.storeParameter(body)
 			if c.encodingErr != nil {
-				return 0, c.encodingErr
+				return 0, nil, c.encodingErr
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Asynchronous messages.
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Asynchronous notifications.
 		default:
 			c.bad = true
-			return 0, fmt.Errorf("opengauss: unexpected message type %q while preparing", typ)
+			return 0, nil, fmt.Errorf("opengauss: unexpected message type %q while preparing", typ)
 		}
 	}
 }
@@ -197,7 +220,28 @@ func (s *stmt) frames(args []driver.NamedValue) ([][]byte, error) {
 	if len(args) != s.paramCount {
 		return nil, fmt.Errorf("opengauss: statement expects %d parameters, got %d", s.paramCount, len(args))
 	}
-	return bindExecuteFrames(s.name, args)
+	return bindExecuteFrames(s.name, args, s.resultFormats())
+}
+
+// resultFormats returns the per-column result format codes for a prepared
+// statement. A nil result keeps every column text; it is used when the option
+// is off or the statement has no binary-decodable column.
+func (s *stmt) resultFormats() []int16 {
+	if s.conn == nil || !s.conn.config.PreparedBinaryResults || len(s.columns) == 0 {
+		return nil
+	}
+	formats := make([]int16, len(s.columns))
+	anyBinary := false
+	for i, column := range s.columns {
+		if oid.BinaryResultSupported(column.oid) {
+			formats[i] = 1
+			anyBinary = true
+		}
+	}
+	if !anyBinary {
+		return nil
+	}
+	return formats
 }
 
 func (c *conn) readCloseResult() error {
@@ -223,8 +267,10 @@ func (c *conn) readCloseResult() error {
 			if c.encodingErr != nil {
 				return c.encodingErr
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Asynchronous messages.
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Asynchronous notifications.
 		default:
 			c.bad = true
 			return fmt.Errorf("opengauss: unexpected message type %q while closing a statement", typ)

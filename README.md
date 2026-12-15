@@ -235,6 +235,9 @@ Capabilities that differ are probed from the server:
   because `server_version` stays PostgreSQL-compatible (9.2.4 on 7.0);
 - the vector family OIDs come from `pg_catalog.pg_type` (`DetectVectorTypes`, or
   `vector_types=auto` for a probe at connect time);
+- the optional-feature state comes from `DetectCapabilities`: version, hstore,
+  vector types, logical decoding, LISTEN/NOTIFY and COPY progress each report
+  available, unavailable or unknown with evidence, cached per physical session;
 - new SQL is passed through, and the server decides whether it can run it.
 
 Live evidence currently covers 7.0.0 in PG, A and B compatibility modes,
@@ -263,8 +266,10 @@ use OIDs other than the 7.x kernel types, which the catalog probe handles.
 - Endpoints: multiple hosts tried in order, per-target TLS name checks and
   passfile matching, Unix-domain sockets, custom dialers
   (`NewConnectorWithDialer`) and `target_session_attrs` role selection.
-- Values: text parameters and results. A `[]byte` parameter is a bytea value
-  and is sent in the hex form. The driver decodes bool, integers,
+- Values: text parameters and results by default, with opt-in binary results
+  for prepared statements (`Config.PreparedBinaryResults`). A `[]byte`
+  parameter is a bytea value and is sent in the hex form. The driver decodes
+  bool, integers,
   floats, bytea, date, timestamp and timestamptz; every other type, including
   numeric, JSON/JSONB, UUID, enums, domains and vectors, is returned
   as the exact server text. Arrays are returned as text too and decode through
@@ -297,12 +302,62 @@ use OIDs other than the 7.x kernel types, which the catalog probe handles.
   `ColumnTypeDatabaseTypeName` reports a 6.x dataVec type whose OIDs differ from
   the 7.x kernel types. `vector_types=auto` runs the same probe once at connect
   time; `off` (the default) leaves it to an explicit call.
+- `DetectCapabilities` returns a per-session report of version, hstore, vector
+  types, logical decoding, LISTEN/NOTIFY and COPY progress. Every capability is
+  `available`, `unavailable` or `unknown` with the evidence that produced it.
+  Missing catalog privileges leave the capability unknown instead of failing
+  the call; a transaction or open COPY stream is refused before any probe.
+  LogicalDecoding describes `wal_level` and `max_replication_slots`, not the
+  account's right to create a slot.
+- `Config.Logger *slog.Logger` receives lifecycle, prepare, query and command
+  diagnostics. A nil logger (the default) keeps the driver silent. Records carry
+  the driver name, backend connection id, stage, duration and SQLSTATE, and
+  never include the password or SQL text. A DSN cannot set it; assign it before
+  `NewConnectorFromConfig`.
 - `NewListener` keeps a dedicated LISTEN/NOTIFY session and reconnects with
   backoff. Because openGauss delivers a published notification with the next
   statement's response instead of waking an idle client, an idle listening
   session is probed once a second so notifications arrive promptly.
 - `ExecuteMultiSearch` runs a vector query per argument set on pinned sessions
   and restores scan parameters afterwards.
+- `Config.NoticeHandler` delivers NOTICE and WARNING messages on pooled
+  connections; a nil handler discards them. The callback runs on the
+  connection's reading goroutine, so it must return quickly and must not use
+  the same connection. `Listener.SetNoticeHandler` remains the listening
+  session's own hook.
+- `CreateLogicalSlot`, `DropLogicalSlot`, `ReadLogicalChanges` and
+  `PeekLogicalChanges` wrap the SQL logical decoding functions. They need
+  `wal_level=logical`, a free slot and an account with replication rights;
+  the change rows keep the output plugin's text in `LogicalChange.Data`.
+- `QuoteIdentifier` and `QuoteLiteral` are exported for callers that build SQL
+  by hand; the first returns a standard double-quoted identifier, because a
+  B-mode database reads that as a string and needs backticks.
+- `Config.PreparedBinaryResults` opts prepared statements into binary results
+  for int2/int4/int8, bytea and uuid; other types and one-shot queries stay
+  text, and the decoded Go values match the text path.
+- The `hstore` subpackage provides `hstore.Hstore` as a `sql.Scanner` and
+  `driver.Valuer` for the server's hstore text form; the extension is installed
+  on the 7.0.0 test databases and `TestLiveHstore` round-trips it.
+- `NullTime` is a nullable `time.Time` scanner/valuer. `EnableInfinityTs` maps
+  the server's infinity timestamps to Go times on decode and encode;
+  `FormatTimestamp` and `ParseTimestamp` expose the server timestamp text
+  format. Without `EnableInfinityTs`, infinity and BC text stays text.
+
+The logger is configured on `Config`, before the connector is built:
+
+```go
+cfg, err := opengauss.ParseDSN(dsn)
+if err != nil {
+    return err
+}
+cfg.Logger = slog.New(slog.NewTextHandler(os.Stderr,
+    &slog.HandlerOptions{Level: slog.LevelInfo}))
+connector, err := opengauss.NewConnectorFromConfig(*cfg)
+if err != nil {
+    return err
+}
+db := sql.OpenDB(connector)
+```
 
 ## Limits
 
@@ -311,14 +366,15 @@ use OIDs other than the 7.x kernel types, which the catalog probe handles.
   evidence.
 - Live TLS now covers `sslmode=require`, `verify-full` against the server CA, a
   `RegisterTLSConfig` policy, an unrelated-root-pool failure and a mismatched
-  host name (2026-12-14). A real client-certificate pair, inline PEM material
-  from files and an encrypted `sslkey`/`sslpassword` remain unmeasured; the
-  test server does not require a client certificate. See the
+  host name (2026-12-14), plus inline PEM material and an encrypted
+  `sslkey`/`sslpassword` (2026-12-15). A mutually authenticated
+  client-certificate exchange remains unmeasured because the test server does
+  not request a client certificate. See the
   [TLS status](docs/development-progress.md#deferred-scope).
-- Binary result format is not implemented; results are requested as text. Binary
-  `COPY` is supported in both directions with raw field values. The upstream
-  driver requests binary only for int2/int4/int8, bytea and uuid in the extended
-  protocol, and the decoded values are the same either way.
+- `Config.PreparedBinaryResults` opts prepared statements into the server's
+  binary result format for int2/int4/int8, bytea and uuid; unsupported types
+  and one-shot queries stay text. The decoded Go values match the text path.
+  Binary `COPY` is supported in both directions with raw field values.
 - `target_session_attrs` other than `any` costs one role probe per connection,
   as the upstream driver's validation does. `prefer-standby` keeps the first
   acceptable server as a fallback instead of re-dialing the list as libpq does,
@@ -335,10 +391,10 @@ use OIDs other than the 7.x kernel types, which the catalog probe handles.
 - Closing a `COPY ... TO STDOUT` reader before the end reads and discards the
   remaining data so the transaction stays usable; only a context cancel stops
   the server early.
-- In a B (MySQL) database a double-quoted token is a string, not an
-  identifier, so `CopyIn` and the listener write a simple lower-case name
-  without quotes. A name that needs quoting (mixed case, a reserved word or
-  punctuation) is not addressable through those helpers on a B database.
+- A B (MySQL) database reads `"name"` as a string, not an identifier, so
+  `CopyIn` and the listener write simple lower-case names bare and probe
+  `sql_compatibility` when a name needs quoting: B mode gets backticks, PG and
+  A mode keep double quotes. Simple names pay no probe.
 - A vector is bound and read as text, which the official guide also does; a
   typed vector codec is not implemented. The OIDs of the vector family are
   resolved by `DetectVectorTypes` (or `vector_types=auto`), including a 6.x

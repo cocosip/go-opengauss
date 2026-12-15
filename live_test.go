@@ -3,12 +3,16 @@ package opengauss
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math"
@@ -20,6 +24,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cocosip/go-opengauss/hstore"
 )
 
 // liveTableName returns a table name that no other run can already own. The
@@ -115,6 +121,53 @@ func TestLiveFirstMilestone(t *testing.T) {
 	}
 	if count != 0 {
 		t.Errorf("count after rollback = %d, want 0", count)
+	}
+}
+
+// TestLiveCapabilities checks the capability report on a real session and that
+// the second call is served from the per-connection cache.
+func TestLiveCapabilities(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	pinned, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+
+	capabilities, err := DetectCapabilities(ctx, pinned)
+	if err != nil {
+		t.Fatalf("DetectCapabilities: %v", err)
+	}
+	if !capabilities.VersionKnown || capabilities.Version.Product == "" {
+		t.Errorf("version = %+v, known %v; want a product banner", capabilities.Version, capabilities.VersionKnown)
+	}
+	for name, capability := range map[string]Capability{
+		"Hstore":          capabilities.Hstore,
+		"VectorTypes":     capabilities.VectorTypes,
+		"LogicalDecoding": capabilities.LogicalDecoding,
+		"ListenNotify":    capabilities.ListenNotify,
+		"CopyProgress":    capabilities.CopyProgress,
+	} {
+		if capability.State == CapabilityUnknown || capability.Evidence == "" {
+			t.Errorf("%s = %+v, want a resolved state with evidence", name, capability)
+		}
+	}
+	again, err := DetectCapabilities(ctx, pinned)
+	if err != nil {
+		t.Fatalf("second DetectCapabilities: %v", err)
+	}
+	if again != capabilities {
+		t.Errorf("second report = %+v, want %+v", again, capabilities)
 	}
 }
 
@@ -1946,6 +1999,46 @@ func TestLiveTLS(t *testing.T) {
 	verifyCfg.SSLClientKey = ""
 	open("sslmode=verify-full", verifyCfg)
 
+	// Inline PEM material and an encrypted client key: the server does not
+	// request a client certificate, so this exercises the driver's loading and
+	// decryption path while the root certificate verifies the server.
+	clientKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate client key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "opengauss-live-client"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &clientKey.PublicKey, clientKey)
+	if err != nil {
+		t.Fatalf("create client certificate: %v", err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	encrypted, err := x509.EncryptPEMBlock(rand.Reader, "RSA PRIVATE KEY", //nolint:staticcheck // legacy PEM is what the driver decrypts
+		x509.MarshalPKCS1PrivateKey(clientKey), []byte("inline-secret"), x509.PEMCipherAES256)
+	if err != nil {
+		t.Fatalf("encrypt client key: %v", err)
+	}
+	keyPEM := pem.EncodeToMemory(encrypted)
+	inlineCfg := *base
+	inlineCfg.SSLMode = SSLModeVerifyFull
+	inlineCfg.SSLInline = true
+	inlineCfg.SSLRootCert = string(caPEM)
+	inlineCfg.SSLClientCert = string(certPEM)
+	inlineCfg.SSLClientKey = string(keyPEM)
+	inlineCfg.sslPassword = "inline-secret"
+	open("inline PEM and encrypted key", inlineCfg)
+	wrongPasswordCfg := inlineCfg
+	wrongPasswordCfg.sslPassword = "wrong-password"
+	if _, err := NewConnectorFromConfig(wrongPasswordCfg); err == nil {
+		t.Error("an encrypted key with the wrong sslpassword was accepted")
+	}
+
 	name := fmt.Sprintf("live_tls_%d", time.Now().UnixNano())
 	if err := RegisterTLSConfig(name, &tls.Config{RootCAs: roots}); err != nil {
 		t.Fatalf("RegisterTLSConfig: %v", err)
@@ -2026,13 +2119,12 @@ func TestLiveLogicalDecoding(t *testing.T) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
 		if created {
-			_, _ = db.ExecContext(cleanupCtx, "SELECT pg_drop_replication_slot($1)", slot)
+			_ = DropLogicalSlot(cleanupCtx, db, slot)
 		}
 		_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+table)
 	}()
 
-	if _, err := db.ExecContext(ctx,
-		"SELECT pg_create_logical_replication_slot($1, 'mppdb_decoding')", slot); err != nil {
+	if err := CreateLogicalSlot(ctx, db, slot, "mppdb_decoding"); err != nil {
 		t.Skipf("logical decoding is unavailable for this account or build: %v", err)
 	}
 	created = true
@@ -2045,29 +2137,300 @@ func TestLiveLogicalDecoding(t *testing.T) {
 		t.Fatalf("INSERT: %v", err)
 	}
 
-	rows, err := db.QueryContext(ctx,
-		"SELECT data FROM pg_logical_slot_get_changes($1, NULL, NULL)", slot)
+	containsInsert := func(changes []LogicalChange) bool {
+		for _, change := range changes {
+			if strings.Contains(change.Data, table) &&
+				strings.Contains(change.Data, `"op_type":"INSERT"`) {
+				return true
+			}
+		}
+		return false
+	}
+	peeked, err := PeekLogicalChanges(ctx, db, slot, 0)
 	if err != nil {
-		t.Fatalf("pg_logical_slot_get_changes: %v", err)
+		t.Fatalf("PeekLogicalChanges: %v", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var found bool
-	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
-			t.Fatalf("Scan: %v", err)
+	if !containsInsert(peeked) {
+		t.Errorf("PeekLogicalChanges did not return the INSERT for %s", table)
+	}
+	consumed, err := ReadLogicalChanges(ctx, db, slot, 10)
+	if err != nil {
+		t.Fatalf("ReadLogicalChanges: %v", err)
+	}
+	if !containsInsert(consumed) {
+		t.Errorf("ReadLogicalChanges did not return the INSERT for %s", table)
+	}
+	empty, err := ReadLogicalChanges(ctx, db, slot, 0)
+	if err != nil {
+		t.Fatalf("second ReadLogicalChanges: %v", err)
+	}
+	if containsInsert(empty) {
+		t.Errorf("the slot returned the INSERT again after it was consumed")
+	}
+}
+
+// TestLiveQuotedIdentifiers round-trips CopyIn for table and column names that
+// need quoting. PG and A mode use double quotes; B mode reads a double-quoted
+// token as a string and needs backticks, which the driver selects after
+// probing sql_compatibility.
+func TestLiveQuotedIdentifiers(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var compatibility string
+	if err := db.QueryRowContext(ctx, "SHOW sql_compatibility").Scan(&compatibility); err != nil {
+		t.Fatalf("SHOW sql_compatibility: %v", err)
+	}
+	quote := func(name string) string {
+		if strings.EqualFold(compatibility, "B") {
+			return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 		}
-		if strings.Contains(data, table) && strings.Contains(data, `"op_type":"INSERT"`) {
-			found = true
+		return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	}
+
+	table := liveTableName("Order")
+	const idColumn = "select"
+	const labelColumn = "MixedLabel"
+	create := "CREATE TABLE " + quote(table) + " (" + quote(idColumn) + " integer, " +
+		quote(labelColumn) + " text)"
+	if _, err := db.ExecContext(ctx, create); err != nil {
+		t.Skipf("cannot create a quoted table: %v", err)
+	}
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+quote(table))
+	}()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	copyIn, err := CopyInWithOptions(tx, table, CopyInOptions{Format: CopyFormatCSV}, idColumn, labelColumn)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("CopyInWithOptions: %v", err)
+	}
+	if err := copyIn.Exec(int64(1), "quoted"); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("Exec: %v", err)
+	}
+	if err := copyIn.Close(); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("Close: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	var id int64
+	var label string
+	selectSQL := "SELECT " + quote(idColumn) + ", " + quote(labelColumn) + " FROM " + quote(table)
+	if err := db.QueryRowContext(ctx, selectSQL).Scan(&id, &label); err != nil {
+		t.Fatalf("SELECT quoted columns: %v", err)
+	}
+	if id != 1 || label != "quoted" {
+		t.Errorf("row = %d/%q, want 1/quoted", id, label)
+	}
+}
+
+// TestLiveNoticeHandler checks that a NOTICE from a real server reaches the
+// handler configured on a pooled connection.
+func TestLiveNoticeHandler(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	notices := make(chan *Error, 4)
+	cfg.NoticeHandler = func(notice *Error) {
+		select {
+		case notices <- notice:
+		default:
 		}
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("Rows.Err: %v", err)
+	connector, err := NewConnectorFromConfig(*cfg)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig: %v", err)
 	}
-	if err := rows.Close(); err != nil {
-		t.Fatalf("Rows.Close: %v", err)
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	missing := liveTableName("opengauss_live_missing")
+	if _, err := db.ExecContext(ctx, "DROP TABLE IF EXISTS "+missing); err != nil {
+		t.Fatalf("DROP TABLE IF EXISTS: %v", err)
 	}
-	if !found {
-		t.Errorf("no INSERT change for %s in the slot output", table)
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case notice := <-notices:
+			if strings.Contains(notice.Message, "does not exist") {
+				return
+			}
+		case <-deadline:
+			t.Fatal("no NOTICE reached the configured handler")
+		}
+	}
+}
+
+// TestLivePreparedBinaryResults enables the opt-in binary result format on a
+// prepared statement and checks that the known types decode to the same Go
+// values as their text form while a text column stays text.
+func TestLivePreparedBinaryResults(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	cfg.PreparedBinaryResults = true
+	connector, err := NewConnectorFromConfig(*cfg)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	stmt, err := db.PrepareContext(ctx,
+		"SELECT $1::int2, $2::int4, $3::int8, $4::bytea, $5::uuid, $6::text")
+	if err != nil {
+		t.Fatalf("PrepareContext: %v", err)
+	}
+	defer func() { _ = stmt.Close() }()
+
+	var i2, i4, i8 int64
+	var raw []byte
+	var id, text string
+	const idText = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+	if err := stmt.QueryRowContext(ctx,
+		int16(-2), int32(-3), int64(7), []byte{0x00, 0xff}, idText, "plain",
+	).Scan(&i2, &i4, &i8, &raw, &id, &text); err != nil {
+		t.Fatalf("QueryRowContext: %v", err)
+	}
+	if i2 != -2 || i4 != -3 || i8 != 7 {
+		t.Errorf("integers = %d/%d/%d, want -2/-3/7", i2, i4, i8)
+	}
+	if !bytes.Equal(raw, []byte{0x00, 0xff}) {
+		t.Errorf("bytea = %x, want 00ff", raw)
+	}
+	if id != idText {
+		t.Errorf("uuid = %q, want %q", id, idText)
+	}
+	if text != "plain" {
+		t.Errorf("text = %q, want plain", text)
+	}
+}
+
+// TestLiveHstore round-trips an hstore parameter through a real column. The
+// extension is installed in appdb but may be absent in another database, so
+// the test skips when the type is unavailable.
+func TestLiveHstore(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var probe string
+	if err := db.QueryRowContext(ctx, `SELECT 'a=>1'::hstore`).Scan(&probe); err != nil {
+		t.Skipf("hstore is unavailable in this database: %v", err)
+	}
+	table := liveTableName("opengauss_live_hstore")
+	if _, err := db.ExecContext(ctx, "CREATE TABLE "+table+" (id integer, attrs hstore)"); err != nil {
+		t.Skipf("cannot create an hstore table: %v", err)
+	}
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+table)
+	}()
+
+	want := map[string]sql.NullString{
+		"a": {String: "1", Valid: true},
+		"b": {},
+		"c": {String: `x "y" \z`, Valid: true},
+	}
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO "+table+" (id, attrs) VALUES ($1, $2)", 1, hstore.Hstore{Map: want}); err != nil {
+		t.Fatalf("INSERT hstore: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO "+table+" (id, attrs) VALUES ($1, $2)", 2, nil); err != nil {
+		t.Fatalf("INSERT NULL hstore: %v", err)
+	}
+
+	var got hstore.Hstore
+	if err := db.QueryRowContext(ctx,
+		"SELECT attrs FROM "+table+" WHERE id = 1").Scan(&got); err != nil {
+		t.Fatalf("SELECT hstore: %v", err)
+	}
+	if !reflect.DeepEqual(got.Map, want) {
+		t.Errorf("hstore = %#v, want %#v", got.Map, want)
+	}
+	var null hstore.Hstore
+	if err := db.QueryRowContext(ctx,
+		"SELECT attrs FROM "+table+" WHERE id = 2").Scan(&null); err != nil {
+		t.Fatalf("SELECT NULL hstore: %v", err)
+	}
+	if null.Map != nil {
+		t.Errorf("NULL hstore = %#v, want nil map", null.Map)
+	}
+}
+
+// TestLiveNullTime scans a non-NULL and a NULL timestamptz into NullTime.
+func TestLiveNullTime(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	stamp := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	var n NullTime
+	if err := db.QueryRowContext(ctx, "SELECT $1::timestamptz", stamp).Scan(&n); err != nil {
+		t.Fatalf("scan timestamptz: %v", err)
+	}
+	if !n.Valid || !n.Time.Equal(stamp) {
+		t.Errorf("NullTime = %v, valid %v; want %v", n.Time, n.Valid, stamp)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT NULL::timestamptz").Scan(&n); err != nil {
+		t.Fatalf("scan NULL timestamptz: %v", err)
+	}
+	if n.Valid {
+		t.Errorf("NULL timestamptz = %v, want invalid", n.Time)
 	}
 }

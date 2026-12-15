@@ -43,7 +43,13 @@ func CopyInWithOptions(tx *sql.Tx, table string, options CopyInOptions, columns 
 	if err != nil {
 		return nil, err
 	}
-	stmt, err := tx.Prepare(copyInSQL(table, columns, normalized))
+	mode := ""
+	if needsIdentifierQuoting(table, columns) {
+		if detected, detectErr := compatibilityModeTx(context.Background(), tx); detectErr == nil {
+			mode = detected
+		}
+	}
+	stmt, err := tx.Prepare(copyInSQLWithMode(mode, table, columns, normalized))
 	if err != nil {
 		return nil, err
 	}
@@ -78,13 +84,17 @@ func (s *CopyInStatement) Close() error {
 // copyInSQL builds the COPY statement with quoted identifiers and the options
 // the encoder writes. A table name with dots is treated as schema-qualified.
 func copyInSQL(table string, columns []string, options CopyInOptions) string {
+	return copyInSQLWithMode("", table, columns, options)
+}
+
+func copyInSQLWithMode(mode, table string, columns []string, options CopyInOptions) string {
 	var b strings.Builder
 	b.WriteString("COPY ")
 	for i, part := range strings.Split(table, ".") {
 		if i > 0 {
 			b.WriteByte('.')
 		}
-		b.WriteString(quoteIdentifier(part))
+		b.WriteString(quoteIdentifierFor(mode, part))
 	}
 	if len(columns) > 0 {
 		b.WriteString(" (")
@@ -92,7 +102,7 @@ func copyInSQL(table string, columns []string, options CopyInOptions) string {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			b.WriteString(quoteIdentifier(column))
+			b.WriteString(quoteIdentifierFor(mode, column))
 		}
 		b.WriteByte(')')
 	}
@@ -124,17 +134,61 @@ func copyInSQL(table string, columns []string, options CopyInOptions) string {
 	return b.String()
 }
 
-// quoteIdentifier renders a SQL identifier. A simple lower-case name is left
-// unquoted: every compatibility mode accepts it, while a B (MySQL) database
-// reads a double-quoted token as a string literal and rejects it where an
-// identifier is expected. A name that needs quoting keeps the standard double
-// quotes, which PG and A databases accept; a B database cannot address such a
-// name through this helper.
-func quoteIdentifier(name string) string {
+// quoteIdentifierFor renders name for a session whose sql_compatibility is
+// mode. A simple lower-case name is unquoted in every mode. A name that needs
+// quoting uses backticks in B mode and the standard double quotes otherwise,
+// because B mode reads a double-quoted token as a string literal.
+func quoteIdentifierFor(mode, name string) string {
 	if isSimpleIdentifier(name) {
 		return name
 	}
+	if strings.EqualFold(mode, "B") {
+		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+	}
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// QuoteIdentifier returns name as a standard double-quoted SQL identifier,
+// doubling embedded quotes. A B (MySQL) database reads a double-quoted token
+// as a string literal, so a caller that targets B mode must use backticks
+// instead; the driver's own CopyIn and Listener helpers choose that style
+// after probing sql_compatibility.
+func QuoteIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// QuoteLiteral returns text as a SQL E-string literal, with single quotes and
+// backslashes escaped so it is safe whatever standard_conforming_strings is.
+func QuoteLiteral(text string) string {
+	return quoteLiteral(text)
+}
+
+// needsIdentifierQuoting reports whether the table or one of its columns is
+// not a simple lower-case identifier and therefore needs a compatibility probe
+// before the COPY statement can be rendered.
+func needsIdentifierQuoting(table string, columns []string) bool {
+	for _, part := range strings.Split(table, ".") {
+		if !isSimpleIdentifier(part) {
+			return true
+		}
+	}
+	for _, column := range columns {
+		if !isSimpleIdentifier(column) {
+			return true
+		}
+	}
+	return false
+}
+
+// compatibilityModeTx reads the transaction's sql_compatibility value. It is
+// used only when a generated identifier needs quoting, so a COPY of simple
+// names does not pay for an extra round trip.
+func compatibilityModeTx(ctx context.Context, tx *sql.Tx) (string, error) {
+	var mode string
+	if err := tx.QueryRowContext(ctx, compatibilityQuery).Scan(&mode); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(mode), nil
 }
 
 // isSimpleIdentifier reports whether name is a lower-case SQL identifier that
@@ -550,8 +604,10 @@ func (c *conn) beginCopyIn(ctx context.Context, owner *copyStmt) error {
 				c.endOperation(watcher)
 				return c.encodingErr
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Asynchronous messages are not part of the COPY exchange.
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Asynchronous notifications are not part of the COPY exchange.
 		default:
 			c.bad = true
 			c.endOperation(watcher)
@@ -704,7 +760,9 @@ func (c *conn) finishCopyIn() (string, error) {
 			serverErr = parseErrorResponse(body)
 		case proto.MsgParameterStatus:
 			c.storeParameter(body)
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse,
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgNotificationResponse,
 			proto.MsgEmptyQueryResponse, proto.MsgRowDescription, proto.MsgDataRow, proto.MsgNoData,
 			proto.MsgParseComplete, proto.MsgBindComplete, proto.MsgParameterDescription, proto.MsgCloseComplete:
 			// Asynchronous messages and the payload of a trailing statement are

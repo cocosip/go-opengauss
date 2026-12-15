@@ -180,9 +180,20 @@ new endpoint:
 3. Run `TestLiveTLS`, then the full suite. An `sslmode=disable` run is still
    valid for non-TLS evidence and sets the TLS column to "not exercised".
 
-A real client-certificate pair, inline PEM material read from files and an
-encrypted `sslkey` unlocked by `sslpassword` remain open; the test server does
-not require a client certificate.
+`TestLiveTLS` now also covers inline PEM root, certificate and key material and
+an encrypted `sslkey` unlocked by `sslpassword`. A mutually authenticated
+client-certificate exchange remains open because the test server does not
+request a client certificate.
+
+The 2026-12-15 feature run added `TestLiveQuotedIdentifiers` (a mixed-case
+table and reserved column in PG, A and B), `TestLiveNoticeHandler`,
+`TestLivePreparedBinaryResults` (int2/int4/int8/bytea/uuid plus a text column),
+`TestLiveHstore` (hstore is installed in all three databases),
+`TestLiveNullTime`, `TestLiveCapabilities` and the helper-based
+`TestLiveLogicalDecoding`. In each of `appdb`, `appdb_a` and `appdb_b` the
+suite had 28 `TestLive*` cases: 27 passed
+and only `TestLiveNotifications` skipped because the server has the thread pool
+enabled.
 
 ## 6. Record the result
 
@@ -223,9 +234,10 @@ docker rm -f opengauss-live
   "enable_thread_pool = off"`, then `gs_ctl restart`) to run
   `TestLiveNotifications`; restore it afterwards. The 2026-12-14 run did this
   and passed the notification cases.
-- **B mode**: the database rejects double-quoted identifiers, so COPY and
-  listener cases use simple lower-case names; a name that needs quoting is not
-  addressable through those helpers there.
+- **B mode**: the database rejects double-quoted identifiers. COPY and listener
+  helpers probe `sql_compatibility` only when a name needs quoting and write
+  backticks there; `TestLiveQuotedIdentifiers` covers a mixed-case table and a
+  reserved column in PG, A and B mode.
 - **Cross-version**: repeat the run with a 6.0.x image or endpoint and keep the
   two reports separate.
 

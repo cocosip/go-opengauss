@@ -164,8 +164,10 @@ func (r *copyOutRows) Next(dest []driver.Value) error {
 				}
 				return r.conn.encodingErr
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Asynchronous messages carry no copy data.
+		case proto.MsgNoticeResponse:
+			r.conn.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Asynchronous notifications carry no copy data.
 		default:
 			r.conn.bad = true
 			r.done = true
@@ -583,8 +585,10 @@ func (c *conn) queryCopyOut(ctx context.Context, statement string, format copyOu
 				c.endOperation(watcher)
 				return nil, c.encodingErr
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Asynchronous messages are not part of the COPY exchange.
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Asynchronous notifications are not part of the COPY exchange.
 		default:
 			c.bad = true
 			c.endOperation(watcher)

@@ -153,6 +153,7 @@ type fakeSession struct {
 	netConn net.Conn
 	br      *bufio.Reader
 	err     error
+	compat  string
 }
 
 func (s *fakeSession) fail(format string, args ...any) {
@@ -283,13 +284,40 @@ func (s *fakeSession) expectPassword() []byte {
 }
 
 func (s *fakeSession) expectSimpleQuery() string {
+	for {
+		body := s.expectType(proto.MsgQuery)
+		r := &proto.ReadBuf{B: body}
+		query := r.String()
+		if r.Err != nil {
+			s.fail("malformed Query message: %v", r.Err)
+		}
+		if query == compatibilityQuery {
+			s.sendCompatibilityResult()
+			continue
+		}
+		return query
+	}
+}
+
+func (s *fakeSession) sendCompatibilityResult() {
+	mode := s.compat
+	if mode == "" {
+		mode = "PG"
+	}
+	s.sendRowDescription(fakeColumn{name: "sql_compatibility", oid: 25})
+	s.sendDataRow(mode)
+	s.sendCommandComplete("SHOW")
+	s.sendReady(proto.TxnIdle)
+}
+
+func (s *fakeSession) expectCompatibilityProbe() {
 	body := s.expectType(proto.MsgQuery)
 	r := &proto.ReadBuf{B: body}
-	query := r.String()
-	if r.Err != nil {
-		s.fail("malformed Query message: %v", r.Err)
+	if query := r.String(); r.Err != nil || query != compatibilityQuery {
+		s.fail("query = %q, want %s", query, compatibilityQuery)
+		return
 	}
-	return query
+	s.sendCompatibilityResult()
 }
 
 func (s *fakeSession) expectPrepare() (name, query string) {

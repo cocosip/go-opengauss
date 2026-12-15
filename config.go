@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -143,6 +144,23 @@ type Config struct {
 	// resolving fallback_application_name and PGAPPNAME. An empty value means
 	// the parameter is omitted.
 	ApplicationName string
+	// NoticeHandler receives NOTICE and WARNING messages on pooled
+	// connections. A nil handler discards them. The callback runs on the
+	// goroutine reading the connection, so it must return quickly and must not
+	// use the same connection. A DSN cannot set it; assign it on a Config and
+	// use NewConnectorFromConfig. Listener has its own SetNoticeHandler.
+	NoticeHandler func(*Error)
+	// PreparedBinaryResults asks the server for the binary result format on
+	// prepared statements for the types the driver can decode (int2, int4,
+	// int8, bytea, uuid). One-shot queries and unsupported types stay text.
+	// The default false keeps every result in text format.
+	PreparedBinaryResults bool
+	// Logger receives driver diagnostics through log/slog. A nil Logger keeps
+	// the driver silent. The logger is copied to each physical connection and
+	// must be safe for concurrent use; passwords, DSN text and key material
+	// are never logged. A DSN cannot set it; assign it on a Config and use
+	// NewConnectorFromConfig.
+	Logger *slog.Logger
 	// Options is the libpq command-line string sent in the startup packet as
 	// options. An empty value means the parameter is omitted.
 	Options string

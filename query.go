@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/cocosip/go-opengauss/internal/proto"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cocosip/go-opengauss/internal/proto"
 )
 
 // ExecContext runs statement and returns the command tag. A statement without
@@ -66,18 +68,29 @@ func (c *conn) QueryContext(ctx context.Context, statement string, args []driver
 // execFrames sends messages and reads the command result within one operation
 // scope, so the caller's deadline and cancellation cover the whole exchange.
 func (c *conn) execFrames(ctx context.Context, stage string, frames [][]byte) (string, error) {
+	start := time.Now()
+	if c.logEnabled(ctx, slog.LevelDebug) {
+		c.logAttrs(ctx, slog.LevelDebug, "exec started", operationAttrs(stage, start)...)
+	}
 	watcher, err := c.beginOperation(ctx)
 	if err != nil {
+		c.logOperationError(ctx, "exec failed", stage, start, err)
 		return "", err
 	}
 	defer c.endOperation(watcher)
 
 	if err := c.sendFrames(frames...); err != nil {
+		c.logOperationError(ctx, "exec failed", stage, start, err)
 		return "", c.wrapIOError(ctx, stage, err)
 	}
 	tag, err := c.readExecResult()
 	if err != nil {
+		c.logOperationError(ctx, "exec failed", stage, start, err)
 		return "", c.wrapIOError(ctx, stage, err)
+	}
+	if c.logEnabled(ctx, slog.LevelDebug) {
+		attrs := append(operationAttrs(stage, start), slog.String("command_tag", tag))
+		c.logAttrs(ctx, slog.LevelDebug, "exec completed", attrs...)
 	}
 	return tag, nil
 }
@@ -86,23 +99,38 @@ func (c *conn) execFrames(ctx context.Context, stage string, frames [][]byte) (s
 // result streams rows, the operation scope stays open until the rows reach
 // ReadyForQuery or are closed, so the caller's deadline covers every read.
 func (c *conn) queryFramesOperation(ctx context.Context, stage string, frames [][]byte) (*rows, error) {
+	start := time.Now()
+	if c.logEnabled(ctx, slog.LevelDebug) {
+		c.logAttrs(ctx, slog.LevelDebug, "query started", operationAttrs(stage, start)...)
+	}
 	watcher, err := c.beginOperation(ctx)
 	if err != nil {
+		c.logOperationError(ctx, "query failed", stage, start, err)
 		return nil, err
 	}
 
 	if err := c.sendFrames(frames...); err != nil {
 		c.endOperation(watcher)
+		c.logOperationError(ctx, "query failed", stage, start, err)
 		return nil, c.wrapIOError(ctx, stage, err)
 	}
 	result, err := c.readQueryRows()
 	if err != nil {
 		c.endOperation(watcher)
+		c.logOperationError(ctx, "query failed", stage, start, err)
 		return nil, c.wrapIOError(ctx, stage, err)
 	}
 	if result.done {
 		c.endOperation(watcher)
+		if c.logEnabled(ctx, slog.LevelDebug) {
+			c.logAttrs(ctx, slog.LevelDebug, "query completed",
+				append(operationAttrs(stage, start), slog.Bool("rows", false))...)
+		}
 		return result, nil
+	}
+	if c.logEnabled(ctx, slog.LevelDebug) {
+		c.logAttrs(ctx, slog.LevelDebug, "query ready",
+			append(operationAttrs(stage, start), slog.Int("columns", len(result.columns)))...)
 	}
 	result.ctx = ctx
 	result.watcher = watcher
@@ -158,6 +186,7 @@ func (c *conn) Close() error {
 	if c.netConn == nil {
 		return nil
 	}
+	c.logAttrs(context.Background(), slog.LevelDebug, "connection closed")
 	if c.copyWatcher != nil {
 		// Stop an abandoned stream's watcher before the socket disappears.
 		c.endOperation(c.copyWatcher)
@@ -192,7 +221,7 @@ func queryFrames(statement string, args []driver.NamedValue) ([][]byte, error) {
 	parse.String(statement)
 	parse.Int16(0) // let the server infer parameter types
 
-	bindExecute, err := bindExecuteFrames("", args)
+	bindExecute, err := bindExecuteFrames("", args, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -200,8 +229,8 @@ func queryFrames(statement string, args []driver.NamedValue) ([][]byte, error) {
 }
 
 // bindExecuteFrames builds Bind, Describe(portal), Execute and Sync.
-func bindExecuteFrames(statement string, args []driver.NamedValue) ([][]byte, error) {
-	bind, err := bindFrame(statement, args)
+func bindExecuteFrames(statement string, args []driver.NamedValue, resultFormats []int16) ([][]byte, error) {
+	bind, err := bindFrame(statement, args, resultFormats)
 	if err != nil {
 		return nil, err
 	}
@@ -222,10 +251,10 @@ func bindExecuteFrames(statement string, args []driver.NamedValue) ([][]byte, er
 	}, nil
 }
 
-// bindFrame builds a Bind message with text-format parameters and text-format
-// results. The result format is left to the server's text representation so
-// values round-trip without guessing binary layouts.
-func bindFrame(statement string, args []driver.NamedValue) ([]byte, error) {
+// bindFrame builds a Bind message with text-format parameters. resultFormats
+// is nil when every result stays text; otherwise it carries one format code
+// per result column.
+func bindFrame(statement string, args []driver.NamedValue, resultFormats []int16) ([]byte, error) {
 	if len(args) > math.MaxInt16 {
 		return nil, fmt.Errorf("opengauss: too many parameters: %d", len(args))
 	}
@@ -249,7 +278,14 @@ func bindFrame(statement string, args []driver.NamedValue) ([]byte, error) {
 		bind.Int32(int32(len(data)))
 		bind.Bytes(data)
 	}
-	bind.Int16(0) // all results use text format
+	if len(resultFormats) == 0 {
+		bind.Int16(0) // all results use text format
+	} else {
+		bind.Int16(int16(len(resultFormats)))
+		for _, format := range resultFormats {
+			bind.Int16(format)
+		}
+	}
 	return bind.Finish(), nil
 }
 
@@ -278,7 +314,7 @@ func encodeTextValue(value driver.Value) ([]byte, error) {
 		}
 		return []byte("0"), nil
 	case time.Time:
-		return []byte(v.Format("2006-01-02 15:04:05.999999999-07:00")), nil
+		return formatTimestampValue(v), nil
 	default:
 		return nil, fmt.Errorf("unsupported Go type %T: supply a string, []byte, int64, float64, bool, time.Time or nil", value)
 	}
@@ -346,8 +382,10 @@ func (c *conn) readExecResult() (string, error) {
 			if c.encodingErr != nil {
 				return "", c.encodingErr
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Asynchronous messages are not part of the command result.
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Asynchronous notifications are not part of the command result.
 		case proto.MsgRowDescription, proto.MsgDataRow, proto.MsgEmptyQueryResponse, proto.MsgNoData,
 			proto.MsgParseComplete, proto.MsgBindComplete, proto.MsgParameterDescription, proto.MsgCloseComplete:
 			// Exec discards any result payload.
@@ -394,9 +432,11 @@ func (c *conn) readQueryRows() (*rows, error) {
 			if c.encodingErr != nil {
 				return nil, c.encodingErr
 			}
-		case proto.MsgEmptyQueryResponse, proto.MsgNoticeResponse, proto.MsgNotificationResponse,
+		case proto.MsgEmptyQueryResponse, proto.MsgNotificationResponse,
 			proto.MsgParseComplete, proto.MsgBindComplete, proto.MsgNoData, proto.MsgParameterDescription, proto.MsgCloseComplete:
 			// Empty query and extended-protocol acknowledgements carry no rows.
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
 		case proto.MsgCopyInResponse, proto.MsgCopyOutResponse, proto.MsgCopyBothResponse:
 			c.bad = true
 			return nil, copyStreamError(typ)
@@ -422,7 +462,9 @@ func (c *conn) drainUntilReady() error {
 			return nil
 		case proto.MsgParameterStatus:
 			c.storeParameter(body)
-		case proto.MsgErrorResponse, proto.MsgNoticeResponse, proto.MsgNotificationResponse,
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgErrorResponse, proto.MsgNotificationResponse,
 			proto.MsgCommandComplete, proto.MsgDataRow, proto.MsgRowDescription, proto.MsgEmptyQueryResponse,
 			proto.MsgParseComplete, proto.MsgBindComplete, proto.MsgNoData, proto.MsgParameterDescription, proto.MsgCloseComplete,
 			proto.MsgCopyData, proto.MsgCopyDone:

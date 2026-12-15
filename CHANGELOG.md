@@ -16,6 +16,12 @@ github.com/cocosip/go-opengauss@<version>`.
   double quotes, which PG and A mode accept; a B-mode database cannot address
   such a name through these helpers. Covered by `TestCopyInSQL` and the
   listener tests, and by the 2026-12-14 B-mode live run.
+- **B-mode complex identifiers now use backticks.** When a table, column or
+  channel name needs quoting, `CopyIn`/`CopyInWithOptions` and `Listener` probe
+  `SHOW sql_compatibility`; B mode gets backticks, PG/A keeps double quotes,
+  and a simple lower-case name skips the probe. Covered by
+  `TestCopyInSQLIdentifierModes`, `TestListenerCommandsQuoteNamesInBMode` and
+  `TestLiveQuotedIdentifiers` (PG, A and B).
 
 ### Added
 
@@ -32,6 +38,41 @@ github.com/cocosip/go-opengauss@<version>`.
 - **A-mode negative scale and `timetz`.** `TestLiveTypes` checks
   `numeric(10,-2)` metadata in A mode and the text round trip of
   `time with time zone` in all modes.
+- **Pooled NOTICE handler.** `Config.NoticeHandler` receives NOTICE and
+  WARNING messages on pooled connections; a nil handler keeps discarding
+  them. Covered by `TestConnectionNoticeHandler` and
+  `TestConnectionWithoutNoticeHandlerStillConsumesNotices`, and live by
+  `TestLiveNoticeHandler`.
+- **Logical replication helpers.** `CreateLogicalSlot`, `DropLogicalSlot`,
+  `ReadLogicalChanges` and `PeekLogicalChanges` wrap the SQL logical decoding
+  functions; `TestLiveLogicalDecoding` exercises create, peek, consume and
+  drop. The streaming replication protocol remains out of scope.
+- **Quote helpers.** `QuoteIdentifier` and `QuoteLiteral` are exported;
+  `TestExportedQuoteHelpers` covers the escaping.
+- **Prepared binary results.** `Config.PreparedBinaryResults` opts prepared
+  statements into the binary result format for int2/int4/int8, bytea and uuid;
+  unsupported types and one-shot queries stay text. Covered by
+  `TestDecodeBinary`, `TestStmtResultFormats` and
+  `TestLivePreparedBinaryResults` (PG, A and B), and by the row-description
+  format tests.
+- **hstore and NullTime.** The `hstore` subpackage adds `hstore.Hstore` for
+  the hstore text form, and `NullTime` is a nullable `time.Time`.
+  `EnableInfinityTs`, `FormatTimestamp` and `ParseTimestamp` cover infinity
+  timestamp mapping and the server timestamp text format. Covered by the
+  package tests, `TestLiveHstore` (PG, A, B) and `TestLiveNullTime`.
+- **TLS inline material.** `TestLiveTLS` now covers inline PEM root,
+  certificate and key material plus an encrypted key unlocked by
+  `sslpassword`, and rejects a wrong password.
+- **Logger.** `Config.Logger *slog.Logger` records connection lifecycle,
+  prepare, query and command events; a nil logger is silent, and passwords,
+  DSN text and SQL text are never logged. Covered by
+  `TestLoggerRecordsLifecycleWithoutSecrets` and `TestLoggerLevelFiltersDebug`.
+- **Capability discovery.** `DetectCapabilities` returns per-session
+  available/unavailable/unknown states with evidence for version, hstore,
+  vector types, logical decoding, LISTEN/NOTIFY and COPY progress. The report
+  is cached on the physical connection; permission errors become unknown and a
+  transaction or open COPY stream is refused. Covered by the offline
+  capability tests and `TestLiveCapabilities` (7.0.0).
 
 ### Changed
 

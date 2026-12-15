@@ -8,14 +8,16 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/cocosip/go-opengauss/internal/auth"
-	"github.com/cocosip/go-opengauss/internal/proto"
 	"io"
+	"log/slog"
 	"net"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cocosip/go-opengauss/internal/auth"
+	"github.com/cocosip/go-opengauss/internal/proto"
 )
 
 // Connection stages used to report where a failure occurred and to decide
@@ -111,6 +113,15 @@ type conn struct {
 	vectorTypes      VectorTypes
 	vectorTypesKnown bool
 
+	// capabilities caches DetectCapabilities' report for this physical
+	// session. A reconnect starts with capabilitiesKnown false.
+	capabilities      Capabilities
+	capabilitiesKnown bool
+
+	// compatibility caches SHOW sql_compatibility after the listener or a
+	// quoted COPY first needs to know how the database quotes identifiers.
+	compatibility string
+
 	// An open COPY stream owns the session until CopyDone: copying records
 	// that state, copyOwner is the statement that may extend the stream,
 	// copyColumns is the row width from CopyInResponse, copyOptions is the row
@@ -129,6 +140,13 @@ type conn struct {
 	// Public methods return driver.ErrBadConn once it is set so database/sql
 	// discards the connection instead of reusing a desynchronized session.
 	bad bool
+
+	// noticeHandler is copied from Config and invoked for every NOTICE or
+	// WARNING the connection consumes. nil discards them.
+	noticeHandler func(*Error)
+
+	// logger is copied from Config; nil keeps the session silent.
+	logger *slog.Logger
 }
 
 // connect opens one physical connection. Targets are tried in order, and only
@@ -139,6 +157,11 @@ func connect(ctx context.Context, cfg *Config) (*conn, error) {
 	for _, target := range cfg.Targets {
 		c, state, err := connectTarget(ctx, cfg, target)
 		if err != nil {
+			attrs := append([]slog.Attr{
+				slog.String("target", target.String()),
+				slog.String("database", cfg.Database),
+			}, errorAttrs(err)...)
+			logConfig(ctx, cfg.Logger, slog.LevelWarn, "connection attempt failed", attrs...)
 			errs = append(errs, fmt.Errorf("opengauss: connect to %s: %w", target, err))
 			// libpq stops at an authentication failure: the credentials were
 			// rejected, so they are not replayed against the remaining
@@ -271,11 +294,13 @@ func connectOnce(ctx context.Context, cfg *Config, target Target, password strin
 	}
 
 	c := &conn{
-		netConn:  netConn,
-		br:       bufio.NewReader(netConn),
-		config:   cfg,
-		target:   target,
-		password: password,
+		netConn:       netConn,
+		br:            bufio.NewReader(netConn),
+		config:        cfg,
+		target:        target,
+		password:      password,
+		noticeHandler: cfg.NoticeHandler,
+		logger:        cfg.Logger,
 	}
 	connected := false
 	defer func() {
@@ -303,6 +328,13 @@ func connectOnce(ctx context.Context, cfg *Config, target Target, password strin
 	if err := netConn.SetDeadline(time.Time{}); err != nil {
 		return nil, &stageError{stageDial, err}
 	}
+
+	c.logAttrs(ctx, slog.LevelInfo, "connected",
+		slog.String("target", target.String()),
+		slog.String("database", cfg.Database),
+		slog.String("user", cfg.User),
+		slog.Bool("tls", useTLS),
+		slog.String("server_version", c.parameters["server_version"]))
 	connected = true
 	return c, nil
 }
@@ -494,9 +526,10 @@ func (c *conn) startup(ctx context.Context) error {
 			if r.Err != nil {
 				return &stageError{stageStartup, r.Err}
 			}
-		case proto.MsgNoticeResponse, proto.MsgNotificationResponse:
-			// Startup notices and notifications are informational; consume and
-			// continue.
+		case proto.MsgNoticeResponse:
+			c.handleNotice(body)
+		case proto.MsgNotificationResponse:
+			// Startup notifications are informational; consume and continue.
 		case proto.MsgErrorResponse:
 			stage := stageStartup
 			if credentialsSent {
@@ -523,6 +556,14 @@ func (c *conn) sendPasswordMessage(payload []byte) error {
 	message := proto.NewMessageWriter(proto.MsgPasswordMessage)
 	message.Bytes(payload)
 	return c.sendFrames(message.Finish())
+}
+
+// handleNotice invokes the configured callback for a NOTICE or WARNING
+// message. It runs on the goroutine that reads the connection.
+func (c *conn) handleNotice(body []byte) {
+	if c.noticeHandler != nil {
+		c.noticeHandler(parseErrorResponse(body))
+	}
 }
 
 // startGSS answers AuthenticationGSS with the provider's initial token.

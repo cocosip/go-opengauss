@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"strings"
 
 	"github.com/cocosip/go-opengauss/internal/proto"
 )
@@ -96,4 +97,44 @@ func parseServerBool(value driver.Value) (bool, error) {
 	default:
 		return false, fmt.Errorf("unexpected boolean value of type %T", value)
 	}
+}
+
+const compatibilityQuery = "SHOW sql_compatibility"
+
+// compatibilityMode reads the session's sql_compatibility value ("PG", "A" or
+// "B") once and caches it. It is only called when an identifier needs quoting,
+// so a connection that never uses a reserved or mixed-case name pays no round
+// trip. A B database reads a double-quoted token as a string, while a
+// backtick-quoted token is an identifier; the cached value selects the quote.
+func (c *conn) compatibilityMode(ctx context.Context) (string, error) {
+	if c.compatibility != "" {
+		return c.compatibility, nil
+	}
+	query := proto.NewMessageWriter(proto.MsgQuery)
+	query.String(compatibilityQuery)
+	result, err := c.queryFramesOperation(ctx, "query", [][]byte{query.Finish()})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = result.Close() }()
+
+	dest := make([]driver.Value, 1)
+	if err := result.Next(dest); err != nil {
+		return "", fmt.Errorf("opengauss: %s: %w", compatibilityQuery, err)
+	}
+	var mode string
+	switch value := dest[0].(type) {
+	case string:
+		mode = value
+	case []byte:
+		mode = string(value)
+	default:
+		return "", fmt.Errorf("opengauss: %s returned %T, want text", compatibilityQuery, dest[0])
+	}
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return "", fmt.Errorf("opengauss: %s returned an empty value", compatibilityQuery)
+	}
+	c.compatibility = mode
+	return mode, nil
 }

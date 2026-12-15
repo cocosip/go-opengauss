@@ -94,8 +94,9 @@ type Listener struct {
 	done          chan struct{}
 	closeOnce     sync.Once
 
-	mu     sync.Mutex
-	notice func(*Error)
+	mu            sync.Mutex
+	notice        func(*Error)
+	compatibility string
 }
 
 // listenerRequest is one statement for the listener goroutine. Exactly one of
@@ -189,7 +190,19 @@ func (l *Listener) open() (*conn, error) {
 		ctx, cancel = context.WithTimeout(ctx, l.config.ConnectTimeout)
 		defer cancel()
 	}
-	return connect(ctx, l.config)
+	current, err := connect(ctx, l.config)
+	if err != nil {
+		return nil, err
+	}
+	mode, err := current.compatibilityMode(ctx)
+	if err != nil {
+		_ = current.Close()
+		return nil, err
+	}
+	l.mu.Lock()
+	l.compatibility = mode
+	l.mu.Unlock()
+	return current, nil
 }
 
 // NotificationChannel delivers notifications until Close. Reading it is the
@@ -205,7 +218,7 @@ func (l *Listener) Listen(channel string) error {
 	if err := validateChannelName(channel); err != nil {
 		return err
 	}
-	return l.exec(listenerRequest{statement: "LISTEN " + quoteIdentifier(channel), register: channel})
+	return l.exec(listenerRequest{statement: "LISTEN " + l.quoteIdentifier(channel), register: channel})
 }
 
 // Unlisten removes channel from the session. Notifications already queued are
@@ -214,7 +227,7 @@ func (l *Listener) Unlisten(channel string) error {
 	if err := validateChannelName(channel); err != nil {
 		return err
 	}
-	return l.exec(listenerRequest{statement: "UNLISTEN " + quoteIdentifier(channel), unregister: channel})
+	return l.exec(listenerRequest{statement: "UNLISTEN " + l.quoteIdentifier(channel), unregister: channel})
 }
 
 // Notify sends payload on channel. The statement commits immediately, so the
@@ -226,8 +239,17 @@ func (l *Listener) Notify(channel, payload string) error {
 	if strings.IndexByte(payload, 0) >= 0 {
 		return errors.New("opengauss: the notification payload contains a NUL byte")
 	}
-	statement := "NOTIFY " + quoteIdentifier(channel) + ", " + quoteLiteral(payload)
+	statement := "NOTIFY " + l.quoteIdentifier(channel) + ", " + quoteLiteral(payload)
 	return l.exec(listenerRequest{statement: statement})
+}
+
+// quoteIdentifier renders a channel for the listener session's compatibility
+// mode. The mode is probed once when the listener opens.
+func (l *Listener) quoteIdentifier(name string) string {
+	l.mu.Lock()
+	mode := l.compatibility
+	l.mu.Unlock()
+	return quoteIdentifierFor(mode, name)
 }
 
 // Ping checks that the session is alive. A listener whose peer vanished
@@ -417,7 +439,7 @@ func (l *Listener) loop(current *conn) {
 				channel := resubscribe[0]
 				resubscribe = resubscribe[1:]
 				flight = &listenerFlight{resubscribe: true}
-				if err := sendSimpleQuery(current, "LISTEN "+quoteIdentifier(channel)); err != nil {
+				if err := sendSimpleQuery(current, "LISTEN "+l.quoteIdentifier(channel)); err != nil {
 					disconnect(err)
 					continue
 				}

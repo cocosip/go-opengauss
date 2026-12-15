@@ -5,13 +5,57 @@ package oid
 
 import (
 	"database/sql/driver"
+	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var (
+	infinityMu       sync.RWMutex
+	infinityEnabled  bool
+	infinityNegative time.Time
+	infinityPositive time.Time
+)
+
+// EnableInfinityTs configures the values returned for the server's infinity
+// timestamps. Calling it more than once, or with negative not before positive,
+// panics. Without a call, infinity and -infinity stay the server's text.
+func EnableInfinityTs(negative, positive time.Time) {
+	infinityMu.Lock()
+	defer infinityMu.Unlock()
+	if infinityEnabled {
+		panic("opengauss: EnableInfinityTs was already called")
+	}
+	if !negative.Before(positive) {
+		panic("opengauss: EnableInfinityTs negative must be before positive")
+	}
+	infinityEnabled = true
+	infinityNegative = negative
+	infinityPositive = positive
+}
+
+// InfinityTimestamps reports the configured infinity values. disabled means
+// infinity stays text.
+func InfinityTimestamps() (enabled bool, negative, positive time.Time) {
+	infinityMu.RLock()
+	defer infinityMu.RUnlock()
+	return infinityEnabled, infinityNegative, infinityPositive
+}
+
+// disableInfinityTs resets the setting for tests in this package.
+func disableInfinityTs() {
+	infinityMu.Lock()
+	defer infinityMu.Unlock()
+	infinityEnabled = false
+	infinityNegative = time.Time{}
+	infinityPositive = time.Time{}
+}
 
 // Type OIDs used by the decoders and the column metadata.
 const (
@@ -235,6 +279,52 @@ func Decode(typeOID int32, text []byte) driver.Value {
 	}
 }
 
+// BinaryResultSupported reports whether DecodeBinary can decode typeOID when
+// the server sends the binary result format.
+func BinaryResultSupported(typeOID int32) bool {
+	switch typeOID {
+	case Int2, Int4, Int8, Bytea, UUID:
+		return true
+	}
+	return false
+}
+
+// DecodeBinary decodes one binary-format result field. The returned Go value
+// matches the text decoder for the same column: integers are int64, bytea is
+// []byte and uuid is its lower-case canonical string.
+func DecodeBinary(typeOID int32, data []byte) (driver.Value, error) {
+	switch typeOID {
+	case Int2:
+		if len(data) != 2 {
+			return nil, fmt.Errorf("opengauss: binary int2 has %d bytes, want 2", len(data))
+		}
+		return int64(int16(binary.BigEndian.Uint16(data))), nil
+	case Int4:
+		if len(data) != 4 {
+			return nil, fmt.Errorf("opengauss: binary int4 has %d bytes, want 4", len(data))
+		}
+		return int64(int32(binary.BigEndian.Uint32(data))), nil
+	case Int8:
+		if len(data) != 8 {
+			return nil, fmt.Errorf("opengauss: binary int8 has %d bytes, want 8", len(data))
+		}
+		return int64(binary.BigEndian.Uint64(data)), nil
+	case Bytea:
+		decoded := make([]byte, len(data))
+		copy(decoded, data)
+		return decoded, nil
+	case UUID:
+		if len(data) != 16 {
+			return nil, fmt.Errorf("opengauss: binary uuid has %d bytes, want 16", len(data))
+		}
+		encoded := hex.EncodeToString(data)
+		return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" +
+			encoded[16:20] + "-" + encoded[20:32], nil
+	default:
+		return nil, fmt.Errorf("opengauss: binary result for type OID %d is not supported", typeOID)
+	}
+}
+
 func decodeBool(text []byte) driver.Value {
 	// openGauss databases in dolphin-compatible B mode print 1/0, while the
 	// native modes print t/f; both spellings mean the same value.
@@ -351,6 +441,12 @@ func parseDate(s string) (time.Time, bool) {
 func decodeTimestamp(text []byte, withZone bool) driver.Value {
 	s := string(text)
 	if s == "infinity" || s == "-infinity" {
+		if enabled, negative, positive := InfinityTimestamps(); enabled {
+			if s == "infinity" {
+				return positive
+			}
+			return negative
+		}
 		return s
 	}
 	datePart, timePart, found := strings.Cut(s, " ")

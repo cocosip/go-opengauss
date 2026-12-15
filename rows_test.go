@@ -60,17 +60,22 @@ func TestParseRowDescriptionKeepsOIDs(t *testing.T) {
 	}
 }
 
-func TestParseRowDescriptionRejectsBinaryFormat(t *testing.T) {
-	// A server must not answer with a binary column, because the driver would
-	// decode its bytes as text and silently report a wrong value.
+func TestParseRowDescriptionKeepsBinaryFormat(t *testing.T) {
 	body := testRowDescription(1, column{name: "id", oid: oid.Int8})
 
-	_, err := parseRowDescription(body)
-	if err == nil {
-		t.Fatal("parseRowDescription accepted a binary column")
+	columns, err := parseRowDescription(body)
+	if err != nil {
+		t.Fatalf("parseRowDescription: %v", err)
 	}
-	if !strings.Contains(err.Error(), "binary format") {
-		t.Errorf("error = %v, want a binary format error", err)
+	if columns[0].format != 1 {
+		t.Errorf("column format = %d, want 1", columns[0].format)
+	}
+}
+
+func TestParseRowDescriptionRejectsUnknownFormat(t *testing.T) {
+	body := testRowDescription(2, column{name: "id", oid: oid.Int8})
+	if _, err := parseRowDescription(body); err == nil || !strings.Contains(err.Error(), "unknown format") {
+		t.Fatalf("parseRowDescription error = %v, want an unknown format error", err)
 	}
 }
 
