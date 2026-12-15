@@ -6,6 +6,14 @@ github.com/cocosip/go-opengauss@<version>`.
 
 ## Unreleased
 
+## v0.2.0 — 2026-12-15
+
+Released from the tree that passed the 28-case live suite on openGauss 7.0.0
+build 2397a86f in PG, A and B modes over TLS `verify-full` (27 passed; the
+thread-pool `TestLiveNotifications` case skipped). This release adds slog
+logging, per-session capability discovery, hstore, binary prepared results,
+timestamp helpers and B-mode quoted identifiers.
+
 ### Fixed
 
 - **B-mode COPY and listener identifiers.** `CopyIn`/`CopyInWithOptions` and
