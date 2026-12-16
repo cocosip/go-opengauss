@@ -155,20 +155,27 @@ without its counterpart is rejected too.
 `compatibilityMode` describes the database's fixed SQL compatibility mode; it
 never changes the wire protocol or sets the server's mode. It is a driver
 setting and is not sent as a startup runtime parameter. Values are
-case-insensitive. In `auto` mode, generated SQL that depends on the mode
-(currently identifier quoting in `CopyIn`/`CopyInWithOptions` and `Listener`)
-reads `SHOW sql_compatibility` once per physical connection and caches it. An
-explicit concrete mode is validated against that report when the physical
-connection opens; a mismatch fails with both values. One connector rejects
-two different modes reported by its connections, and an empty, unknown or
-`auto` server report is refused rather than guessed. Under `auto`, simple
-lower-case identifiers skip the probe and ordinary `$n` queries never issue
-it. A quoted identifier uses backticks in B mode and standard double quotes in
-PG, A, C and D modes. One exception is a quoted `CopyIn` on an `auto`
-connection whose mode has not been resolved yet: its first probe runs on the
-transaction's pinned session after `BEGIN`, so a server-side probe failure
-aborts that transaction. Declare a concrete `compatibilityMode` to validate
-before any transaction starts.
+case-insensitive. An explicit concrete mode is validated against
+`SHOW sql_compatibility` when the physical connection opens; a mismatch fails
+with both values. A DSN declaration overrides a service-file declaration even
+when the two use different accepted spellings. Conflicting alias spellings in
+the DSN fail locally; conflicting aliases in a service section fail when the
+DSN does not override the mode. One connector rejects two different modes
+reported by its connections, and an empty, unknown or `auto` server report is
+refused rather than guessed.
+
+Under `auto`, the driver reads and caches the server mode per physical
+connection only when generated SQL needs it. `CopyIn`/`CopyInWithOptions` probe
+only when a table, schema or column name needs quoting, so simple lower-case
+names and ordinary `$n` queries skip the probe. `Listener` is a dedicated
+mode-aware session: auto resolves the mode once when that session opens (and
+again after reconnect), before any channel command, so a simple first channel
+still shares that one session-open probe. A quoted identifier uses backticks
+in B mode and standard double quotes in PG, A, C and D modes. When a quoted
+`CopyIn` is the first auto-mode need on an unresolved connection, its probe
+runs on the transaction's pinned session after `BEGIN`; a server-side probe
+failure aborts that transaction. Declare a concrete `compatibilityMode` to
+validate before any transaction starts.
 
 SQL placeholders are `$1`, `$2`, ... in every compatibility mode. The driver
 sends SQL unchanged and does **not** rewrite `?` or `:name`. Those are client
@@ -422,9 +429,11 @@ db := sql.OpenDB(connector)
   remaining data so the transaction stays usable; only a context cancel stops
   the server early.
 - A B (MySQL) database reads `"name"` as a string, not an identifier, so
-  `CopyIn` and the listener write simple lower-case names bare and probe
-  `sql_compatibility` when a name needs quoting: B mode gets backticks, PG and
-  A mode keep double quotes. Simple names pay no probe.
+  `CopyIn` and the listener write simple lower-case names bare and quote names
+  that need quoting with B-mode backticks or PG/A/C/D double quotes. `CopyIn`
+  probes `sql_compatibility` only for a name that needs quoting; `Listener`
+  resolves auto mode once when its dedicated session opens, even if its first
+  channel is a simple name.
 - A vector is bound and read as text, which the official guide also does; a
   typed vector codec is not implemented. The OIDs of the vector family are
   resolved by `DetectVectorTypes` (or `vector_types=auto`), including a 6.x

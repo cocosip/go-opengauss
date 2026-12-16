@@ -15,11 +15,14 @@ github.com/cocosip/go-opengauss@<version>`.
   startup parameter, and uses the resolved mode for generated identifier
   quoting (B backticks; PG/A/C/D double quotes). An explicit concrete mode is
   checked against `SHOW sql_compatibility` when a physical connection opens;
-  `auto` probes lazily when generated SQL needs the mode, caches the result per
-  connection and pins the first observed mode for the connector. A quoted
+  `auto` caches the mode per connection, probing only when a quoted COPY name
+  needs it, while the dedicated Listener session resolves auto mode once at
+  open. Simple-name COPY and ordinary `$n` queries skip the probe. A quoted
   `CopyIn` that is the first auto-mode need probes on its transaction's pinned
   session after `BEGIN`; a server-side probe failure aborts that transaction,
-  so declare a concrete mode to validate before the transaction starts.
+  so declare a concrete mode to validate before the transaction starts. The
+  probe must drain through `ReadyForQuery` before caching or pinning, so an
+  incomplete or canceled probe cannot return a usable connection or pin a mode.
   Mismatches and empty/unknown server reports fail explicitly. Offline tests
   cover config parsing, startup-packet omission, auto caching, explicit
   match/mismatch, connector conflicts and Listener quoting;
@@ -33,7 +36,12 @@ github.com/cocosip/go-opengauss@<version>`.
   `sql_compatibility` probe fails or returns an unsupported mode, the error is
   returned instead of falling back to double quotes. COPY now reuses the
   physical connection's explicit validation or auto-mode cache through an
-  internal transaction request, avoiding a second probe inside the transaction.
+  internal request marked by a private context value, avoiding a second probe
+  inside the transaction. Ordinary `SHOW sql_compatibility` queries are never
+  intercepted, and an aborted transaction still reaches the server so SQLSTATE
+  `25P02` is preserved. Compatibility-mode aliases now respect DSN precedence
+  over service files and conflicting duplicate keyword values fail
+  locally rather than silently taking the last value.
   `TestLiveQuotedIdentifiers` also passed in PG, A and B modes in the 2026-12-16
   run.
 

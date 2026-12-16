@@ -32,8 +32,12 @@ func applyServiceFile(values map[string]string, service string) error {
 	if err != nil {
 		return fmt.Errorf("opengauss: service file %q: %w", path, err)
 	}
+	dsnHasCompatibility := hasCompatibilityModeParam(values)
 	for key, value := range serviceValues {
 		if _, set := values[key]; set {
+			continue
+		}
+		if dsnHasCompatibility && isCompatibilityModeParam(key) {
 			continue
 		}
 		values[key] = value

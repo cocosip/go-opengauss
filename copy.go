@@ -189,13 +189,16 @@ func needsIdentifierQuoting(table string, columns []string) bool {
 }
 
 // compatibilityModeTx asks the transaction's physical connection for its
-// resolved compatibility mode. QueryContext serves the internal request from
-// the connection cache, so COPY shares explicit validation and the auto-mode
-// single probe. It is used only when a generated identifier needs quoting, so
-// a COPY of simple names never asks for the mode.
+// resolved compatibility mode. QueryContext recognizes the internal context
+// marker and serves the request from the connection cache when the transaction
+// is usable, so COPY shares explicit validation and the auto-mode single
+// probe. An aborted or unhealthy session instead sends the query to the server
+// to preserve its error. It is used only when a generated identifier needs
+// quoting, so a COPY of simple names never asks for the mode.
 func compatibilityModeTx(ctx context.Context, tx *sql.Tx) (string, error) {
 	var mode string
-	if err := tx.QueryRowContext(ctx, copyCompatibilityQuery).Scan(&mode); err != nil {
+	ctx = context.WithValue(ctx, copyCompatibilityContextKey{}, true)
+	if err := tx.QueryRowContext(ctx, compatibilityQuery).Scan(&mode); err != nil {
 		return "", err
 	}
 	mode = strings.TrimSpace(mode)

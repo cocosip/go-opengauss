@@ -235,8 +235,10 @@ docker rm -f opengauss-live
   `TestLiveNotifications`; restore it afterwards. The 2026-12-14 run did this
   and passed the notification cases.
 - **B mode**: the database rejects double-quoted identifiers. COPY and listener
-  helpers probe `sql_compatibility` only when a name needs quoting and write
-  backticks there; `TestLiveQuotedIdentifiers` covers a mixed-case table and a
+  helpers write backticks for a name that needs quoting in B mode, while PG,
+  A, C and D use double quotes. `CopyIn` probes `sql_compatibility` only when a
+  name needs quoting; `Listener` resolves auto mode once when its dedicated
+  session opens. `TestLiveQuotedIdentifiers` covers a mixed-case table and a
   reserved column in PG, A and B mode.
 - **Cross-version**: repeat the run with a 6.0.x image or endpoint and keep the
   two reports separate.

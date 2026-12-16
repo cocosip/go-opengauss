@@ -102,13 +102,11 @@ func parseServerBool(value driver.Value) (bool, error) {
 
 const compatibilityQuery = "SHOW sql_compatibility"
 
-// copyCompatibilityQuery is the transaction-local request CopyIn sends through
-// database/sql. The driver intercepts it and delegates to the physical
-// connection's cached compatibilityMode, so CopyIn shares the per-connection
-// cache and validation instead of probing the server again. The trailing
-// comment keeps it distinct from a caller's own SHOW statement and never
-// reaches the server.
-const copyCompatibilityQuery = compatibilityQuery + " /* opengauss copy */"
+// copyCompatibilityContextKey marks CopyIn's internal compatibility-mode
+// request through database/sql. QueryContext serves that request from the
+// physical connection's cache when the transaction is usable; an ordinary
+// caller request, or an aborted transaction, still reaches the server.
+type copyCompatibilityContextKey struct{}
 
 // compatibilityPin enforces one server compatibility mode per connector. The
 // connector shares it across its physical connections; a fresh Config starts
@@ -135,8 +133,9 @@ func (p *compatibilityPin) observe(actual CompatibilityMode) error {
 }
 
 // compatibilityMode resolves and caches the session's sql_compatibility value.
-// It is only called when generated SQL needs the mode, so a connection that
-// never quotes a reserved or mixed-case identifier pays no extra round trip.
+// It is called when generated SQL needs the mode; a Listener also resolves it
+// when its dedicated session opens. A pooled connection that only runs
+// ordinary queries or simple-name COPY pays no extra round trip.
 // The server report must be a concrete supported mode; a configured concrete
 // CompatibilityMode must match it. An auto connection pins the first observed
 // mode for its connector, so later connections cannot silently use another.
@@ -152,11 +151,18 @@ func (c *conn) compatibilityMode(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = result.Close() }()
 
 	dest := make([]driver.Value, 1)
-	if err := result.Next(dest); err != nil {
-		return "", fmt.Errorf("opengauss: %s: %w", compatibilityQuery, err)
+	nextErr := result.Next(dest)
+	closeErr := result.Close()
+	if nextErr != nil {
+		return "", fmt.Errorf("opengauss: %s: %w", compatibilityQuery, nextErr)
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("opengauss: %s: %w", compatibilityQuery, closeErr)
+	}
+	if c.bad {
+		return "", fmt.Errorf("opengauss: %s left the session unusable", compatibilityQuery)
 	}
 	var mode string
 	switch value := dest[0].(type) {

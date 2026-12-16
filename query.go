@@ -45,7 +45,8 @@ func (c *conn) QueryContext(ctx context.Context, statement string, args []driver
 	if err := validateQuery(statement); err != nil {
 		return nil, err
 	}
-	if statement == copyCompatibilityQuery {
+	if statement == compatibilityQuery && ctx != nil && ctx.Value(copyCompatibilityContextKey{}) != nil &&
+		!c.bad && !c.copying && c.txnStatus == proto.TxnInTransaction {
 		mode, err := c.compatibilityMode(ctx)
 		if err != nil {
 			return nil, err

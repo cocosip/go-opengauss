@@ -40,13 +40,15 @@
 // alias. It is a driver setting, never a startup runtime parameter, and never
 // changes the wire protocol or the server's mode. A concrete declaration is
 // validated when a physical connection opens; mismatch and unknown reports
-// fail. Auto runs SHOW sql_compatibility only when generated SQL needs the
-// mode, caches it per physical connection, and pins the first observed mode
-// for the connector. In auto mode a quoted CopyIn whose connection has not
-// resolved the mode requires that probe inside its transaction, so a
-// server-side probe failure aborts the transaction; declare a concrete mode to
-// validate before BEGIN. Generated identifiers use backticks in B mode and
-// double quotes in PG, A, C and D.
+// fail. Auto caches the mode per physical connection and pins the first
+// observed mode for the connector. CopyIn probes SHOW sql_compatibility only
+// when a table, schema or column needs quoting; simple names skip it. Listener
+// is a dedicated mode-aware session and resolves auto once when that session
+// opens, even for a simple first channel. In auto mode a quoted CopyIn whose
+// connection has not resolved the mode requires that probe inside its
+// transaction, so a server-side probe failure aborts the transaction; declare
+// a concrete mode to validate before BEGIN. Generated identifiers use
+// backticks in B mode and double quotes in PG, A, C and D.
 //
 // Placeholders stay independent: numbered $1, $2, ... are used in every mode
 // and SQL is passed through unchanged. The driver does not rewrite ? or :name,
@@ -182,10 +184,10 @@
 // identifier is written without quotes, because a B (MySQL) database reads a
 // double-quoted token as a string. A name that needs quoting resolves the
 // compatibility mode: B mode gets backticks and PG, A, C and D keep standard
-// double quotes. Auto probes sql_compatibility once when the mode is needed and
-// a simple lower-case name never pays for it; an explicit mode was validated
-// when the connection opened. A failed or unsupported probe is returned
-// instead of guessed.
+// double quotes. Auto CopyIn probes sql_compatibility only when a name needs
+// quoting, while auto Listener resolves once when its dedicated session opens;
+// an explicit mode was validated when the connection opened. A failed or
+// unsupported probe is returned instead of guessed.
 //
 // The inverse direction is read through QueryContext: a COPY ... TO STDOUT
 // statement returns rows whose columns are reported as column1..columnN and

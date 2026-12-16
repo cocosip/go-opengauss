@@ -332,9 +332,9 @@ func connectOnce(ctx context.Context, cfg *Config, target Target, password strin
 	}
 
 	// An explicit declaration is a constraint on the physical session, so it
-	// is checked once after authentication. Auto stays lazy and probes only
-	// when generated SQL needs the mode, keeping ordinary $n queries free of
-	// an extra round trip.
+	// is checked once after authentication. Auto is not probed here: a quoted
+	// COPY resolves it lazily and a Listener resolves it when its dedicated
+	// session opens, keeping ordinary $n queries free of an extra round trip.
 	if cfg.CompatibilityMode != "" && cfg.CompatibilityMode != CompatibilityModeAuto {
 		if _, err := c.compatibilityMode(ctx); err != nil {
 			_ = c.Close()

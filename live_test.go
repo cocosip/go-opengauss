@@ -2282,6 +2282,10 @@ func TestLiveCompatibilityMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auto Connect: %v", err)
 	}
+	if got := autoPhysical.(*conn).compatibility; got != "" {
+		_ = autoPhysical.Close()
+		t.Fatalf("auto Connect resolved compatibility = %q eagerly, want empty until needed", got)
+	}
 	mode, err := autoPhysical.(*conn).compatibilityMode(ctx)
 	if err != nil {
 		_ = autoPhysical.Close()
@@ -2302,6 +2306,10 @@ func TestLiveCompatibilityMode(t *testing.T) {
 	matchPhysical, err := mustConnectorFromConfig(t, matchCfg).Connect(ctx)
 	if err != nil {
 		t.Fatalf("matching explicit Connect: %v", err)
+	}
+	if got := matchPhysical.(*conn).compatibility; got != string(actual) {
+		_ = matchPhysical.Close()
+		t.Fatalf("matching explicit Connect cache = %q, want %q validated during connect", got, actual)
 	}
 	if mode, err := matchPhysical.(*conn).compatibilityMode(ctx); err != nil || mode != string(actual) {
 		_ = matchPhysical.Close()

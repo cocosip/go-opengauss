@@ -115,6 +115,18 @@ func isCompatibilityModeParam(key string) bool {
 	}
 }
 
+// hasCompatibilityModeParam reports whether any accepted spelling already
+// supplies the mode, so a lower-precedence source cannot add a conflicting
+// alias beside it.
+func hasCompatibilityModeParam(values map[string]string) bool {
+	for key := range values {
+		if isCompatibilityModeParam(key) {
+			return true
+		}
+	}
+	return false
+}
+
 // Target is one endpoint. A Host that starts with "/" names a Unix-domain
 // socket directory; every other host is a TCP address. A connector tries its
 // targets in order.
@@ -494,7 +506,26 @@ func parseKeywordDSN(dsn string) (map[string]string, error) {
 				i++
 			}
 		}
-		values[key] = value.String()
+		valueText := value.String()
+		if isCompatibilityModeParam(key) {
+			if strings.IndexByte(valueText, 0) >= 0 {
+				return nil, fmt.Errorf("opengauss: connection parameter %q contains a NUL byte", key)
+			}
+			mode, err := parseCompatibilityMode(valueText)
+			if err != nil {
+				return nil, err
+			}
+			for priorKey, priorValue := range values {
+				if !isCompatibilityModeParam(priorKey) {
+					continue
+				}
+				priorMode, _ := canonicalCompatibilityMode(priorValue)
+				if priorMode != mode {
+					return nil, fmt.Errorf("opengauss: conflicting compatibilityMode values %q and %q", priorMode, mode)
+				}
+			}
+		}
+		values[key] = valueText
 	}
 	return values, nil
 }

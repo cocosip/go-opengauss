@@ -246,16 +246,24 @@ was required before the table-creating cases could run as the business account.
   `TestCompatibilityModeFromDSN`,
   `TestCompatibilityModeConfigCanonicalizesAndDefaults`,
   `TestCompatibilityModeRejectsInvalidAndConflictingDeclarations`,
+  `TestCompatibilityModeDuplicateKeywordValues`,
+  `TestCompatibilityModeServiceFileAliasPrecedence`,
+  `TestCompatibilityModeRejectsServiceFileAliasConflict`,
   `TestCompatibilityModeIsNotSentInStartupPacket`.
 - [x] **Explicit validation and auto resolution.** An explicit concrete mode
   is checked once when a physical connection opens; a conflict fails at the
-  `compatibility_mode` stage with both values. `auto` runs
-  `SHOW sql_compatibility` only when generated SQL needs the mode, caches it
-  per connection, rejects empty/unknown/`auto` reports and pins the first
-  observed mode for the connector. Offline:
+  `compatibility_mode` stage with both values. `auto` caches the mode per
+  physical connection, resolving lazily for quoted COPY and once at open for a
+  dedicated Listener session. Probe completion is drained before caching or
+  pinning; incomplete, canceled, empty/null, unknown or `auto` reports fail
+  without pinning the connector. The first valid observed mode pins the
+  connector. Offline:
   `TestCompatibilityModeAutoProbesOncePerConnection`,
   `TestCompatibilityModeExplicitDeclarationMatchesServer`,
   `TestCompatibilityModeExplicitDeclarationRejectsServerMismatch`,
+  `TestCompatibilityModeRejectsIncompleteProbeBeforePinning`,
+  `TestExplicitCompatibilityModeConnectHonorsCancellation`,
+  `TestCompatibilityModeRejectsEmptyOrNonTextServerReports`,
   `TestCompatibilityModeRejectsUnknownServerReport`,
   `TestConnectorRejectsConflictingObservedCompatibilityModes`.
 - [x] **Identifier quoting and COPY failures.** Generated identifiers remain
@@ -263,13 +271,23 @@ was required before the table-creating cases could run as the business account.
   use the resolved mode. A quoted COPY identifier returns a failed probe
   instead of silently guessing double quotes. Offline:
   `TestListenerUsesExplicitCompatibilityMode`,
+  `TestListenerAutoResolvesAtSessionOpenBeforeSimpleChannel`,
   `TestListenerRejectsServerCompatibilityMismatch`,
   `TestCopyInQuotedNamesDoNotGuessCompatibilityMode`,
   `TestCopyInReusesConnectionCompatibilityCache`,
-  `TestCopyInAutoModeCachesAfterFirstProbe`. Under `auto`, the first quoted
+  `TestCopyInAutoModeCachesAfterFirstProbe`,
+  `TestAutoModeSimpleCopyInSkipsCompatibilityProbe`,
+  `TestAutoModeParameterizedQuerySkipsCompatibilityProbe`,
+  `TestAutoModeSimpleQuerySkipsCompatibilityProbe`. Under `auto`, the first quoted
   COPY on an unresolved connection probes on the transaction's pinned session
   after `BEGIN`; a server-side probe failure aborts that transaction. An
-  explicit mode is validated before any transaction and avoids the probe.
+  explicit mode is validated before any transaction and avoids the probe. The
+  internal transaction marker is private and only used for a usable
+  transaction; an aborted transaction forwards `SHOW sql_compatibility` to the
+  server and preserves SQLSTATE `25P02`, covered by
+  `TestCopyInPreservesAbortedTransactionErrorAfterCachingMode`; a caller's own
+  SHOW is never intercepted, covered by
+  `TestCallerCompatibilityQueryIsNotIntercepted`.
 - [x] **Placeholders stay `$n`.** No `?`/`:name` rewriting was added:
   `compatibilityMode` describes server SQL semantics, not a client placeholder
   style. This decision is recorded in the README and driver design.

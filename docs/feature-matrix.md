@@ -154,16 +154,25 @@ earlier TLS deferral and advances these rows:
   enter the startup packet; invalid or conflicting declarations fail locally.
   Covered by `TestCompatibilityModeFromDSN`,
   `TestCompatibilityModeConfigCanonicalizesAndDefaults`,
-  `TestCompatibilityModeRejectsInvalidAndConflictingDeclarations` and
+  `TestCompatibilityModeRejectsInvalidAndConflictingDeclarations`,
+  `TestCompatibilityModeDuplicateKeywordValues`,
+  `TestCompatibilityModeServiceFileAliasPrecedence`,
+  `TestCompatibilityModeRejectsServiceFileAliasConflict` and
   `TestCompatibilityModeIsNotSentInStartupPacket`.
 - **Server validation and pinning:** an explicit mode is checked once when a
-  physical connection opens; `auto` resolves it lazily through
-  `SHOW sql_compatibility` only when generated SQL needs quoting. Mismatches,
+  physical connection opens; `auto` caches it per physical connection, lazily
+  for quoted COPY and at dedicated-session open for Listener. Mismatches,
   empty/unknown/`auto` server reports, and conflicting modes across one
-  connector are errors. The per-connection cache and connector pin are covered
+  connector are errors. Probe completion is drained before caching or pinning,
+  so a dropped session, context cancellation or unusable result cannot yield a
+  successful `Connect` or a pinned mode. The per-connection cache and pin are
+  covered
   by `TestCompatibilityModeAutoProbesOncePerConnection`,
   `TestCompatibilityModeExplicitDeclarationMatchesServer`,
   `TestCompatibilityModeExplicitDeclarationRejectsServerMismatch`,
+  `TestCompatibilityModeRejectsIncompleteProbeBeforePinning`,
+  `TestExplicitCompatibilityModeConnectHonorsCancellation`,
+  `TestCompatibilityModeRejectsEmptyOrNonTextServerReports`,
   `TestCompatibilityModeRejectsUnknownServerReport` and
   `TestConnectorRejectsConflictingObservedCompatibilityModes`.
 - **Generated identifiers and COPY failures:** `CopyIn`, `CopyInWithOptions`
@@ -172,13 +181,25 @@ earlier TLS deferral and advances these rows:
   fails; the probe error is returned. Covered by
   `TestListenerUsesExplicitCompatibilityMode`,
   `TestListenerRejectsServerCompatibilityMismatch` and
-  `TestCopyInQuotedNamesDoNotGuessCompatibilityMode`; COPY reuses the
+  `TestCopyInQuotedNamesDoNotGuessCompatibilityMode`. `CopyIn` of simple
+  lower-case names and ordinary parameterized `$n` queries skip the probe
+  (`TestAutoModeSimpleCopyInSkipsCompatibilityProbe`,
+  `TestAutoModeParameterizedQuerySkipsCompatibilityProbe`,
+  `TestAutoModeSimpleQuerySkipsCompatibilityProbe`), while the dedicated
+  `Listener` session resolves auto mode once at open before even a simple
+  first channel (`TestListenerAutoResolvesAtSessionOpenBeforeSimpleChannel`).
+  COPY reuses the
   connection's explicit validation or auto cache without a second probe,
   covered by `TestCopyInReusesConnectionCompatibilityCache` and
   `TestCopyInAutoModeCachesAfterFirstProbe`. Under `auto`, a quoted COPY that
   resolves the mode for the first time probes on its transaction's pinned
   session after `BEGIN`; a server-side probe failure aborts that transaction.
   An explicit mode is validated before any transaction and avoids this probe.
+  The internal COPY request uses a private context marker; an aborted
+  transaction still sends `SHOW sql_compatibility` to the server and preserves
+  SQLSTATE `25P02` (`TestCopyInPreservesAbortedTransactionErrorAfterCachingMode`);
+  a caller's own SHOW is never intercepted
+  (`TestCallerCompatibilityQueryIsNotIntercepted`).
 - **Placeholders unchanged:** `$n` remains canonical in every mode and the
   driver does not rewrite `?` or `:name`. `compatibilityMode` never selects a
   placeholder syntax or changes the wire protocol.

@@ -109,16 +109,23 @@ SQL compatibility mode. Accepted values are `auto` (the zero value and
 default), `A`, `B`, `C`, `PG` and `D`, case-insensitively. The setting selects
 only verified client semantics for generated SQL; it is not a startup runtime
 parameter, does not alter protocol 3.51, and cannot change the database mode.
-Invalid values and conflicting spellings in one DSN fail locally.
+Invalid values and conflicting alias spellings within a DSN fail locally;
+conflicting aliases in an effective service section fail locally too. A DSN
+declaration overrides a service-file declaration, and its alias spellings,
+even when the two layers use different accepted spellings.
 
 An explicit concrete mode is validated after authentication when each
 physical connection opens: `SHOW sql_compatibility` must report the same
 concrete mode, and a mismatch fails at the `compatibility_mode` stage with both
-values. `auto` stays lazy and runs the same probe only when generated SQL needs
-the mode, caching the result on that physical connection. A server report of
-empty, `auto` or an unknown mode is refused rather than guessed. The first
-observed mode is pinned on the connector; a later connection reporting another
-mode fails instead of mixing semantics in one pool.
+values. `auto` caches the result on each physical connection: a quoted COPY
+resolves it lazily, while a dedicated Listener session resolves it at open.
+The probe result is drained through `ReadyForQuery` before the mode is cached
+or pinned. A completion error fails the operation that needed the mode
+(connection establishment for explicit validation or Listener open, the COPY
+for a lazy probe) and never pins from that probe. A server report of empty,
+`auto` or an unknown mode is refused rather than guessed. The first observed
+mode is pinned on the connector; a later connection reporting another mode
+fails instead of mixing semantics in one pool.
 
 `CopyIn` is a package function that receives only a `*sql.Tx`, so under `auto`
 its first mode-dependent operation must resolve the mode on that transaction's
@@ -129,17 +136,24 @@ work. A server-side probe failure leaves the open transaction failed and the
 COPY returns the error, so the caller must roll back. Declaring a concrete
 `compatibilityMode` validates the mode while the connection opens, before any
 transaction, and avoids this probe. `Listener` resolves auto mode outside any
-user transaction when its dedicated session opens.
+user transaction when its dedicated session opens, before any channel command;
+because the listener is a dedicated mode-aware session, even a simple first
+channel shares that one session-open probe. On reconnect a new physical
+connection resolves and validates the mode again. Ordinary `$n` statements and
+simple-name `CopyIn` calls never issue the probe.
 
 Currently the mode controls generated identifier quoting: `CopyIn`,
 `CopyInWithOptions` and `Listener` use backticks in B mode and standard double
-quotes in PG, A, C and D. For `auto`, a simple lower-case identifier is
-unchanged and skips the probe; for a quoted name, a failed or unknown probe is
-returned instead of falling back to a quote style. An explicitly declared mode
-is already validated before a transaction can reach COPY, and COPY reuses that
-connection cache instead of issuing a second probe. Server semantics such as
-A-mode empty-string-as-NULL, B-mode bare numeric rounding and C/D upsert syntax
-are not emulated by the driver.
+quotes in PG, A, C and D. `CopyIn` leaves a simple lower-case identifier
+unquoted and skips the probe in auto mode; for a quoted name, a failed or
+unknown probe is returned instead of falling back to a quote style. An
+explicitly declared mode is already validated before a transaction can reach
+COPY, and COPY reuses that connection cache instead of issuing a second probe;
+that internal transaction request uses a private context marker, so an
+ordinary caller query is never intercepted, and an aborted transaction
+forwards `SHOW sql_compatibility` to the server so SQLSTATE `25P02` is
+preserved. Server semantics such as A-mode empty-string-as-NULL, B-mode bare
+numeric rounding and C/D upsert syntax are not emulated by the driver.
 
 Placeholders are deliberately independent of the mode. `$n` remains the
 canonical syntax sent to the server in all modes, and application SQL is passed
