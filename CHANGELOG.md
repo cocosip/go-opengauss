@@ -6,6 +6,44 @@ github.com/cocosip/go-opengauss@<version>`.
 
 ## Unreleased
 
+### Added
+
+- **SQL compatibility mode declaration.** `Config.CompatibilityMode` and the
+  DSN setting `compatibilityMode` accept `auto` (default), `A`, `B`, `C`, `PG`
+  and `D`; `compatibility_mode` is accepted as an alias and values are
+  case-insensitive. The driver validates the value locally, never sends it as a
+  startup parameter, and uses the resolved mode for generated identifier
+  quoting (B backticks; PG/A/C/D double quotes). An explicit concrete mode is
+  checked against `SHOW sql_compatibility` when a physical connection opens;
+  `auto` probes lazily when generated SQL needs the mode, caches the result per
+  connection and pins the first observed mode for the connector. A quoted
+  `CopyIn` that is the first auto-mode need probes on its transaction's pinned
+  session after `BEGIN`; a server-side probe failure aborts that transaction,
+  so declare a concrete mode to validate before the transaction starts.
+  Mismatches and empty/unknown server reports fail explicitly. Offline tests
+  cover config parsing, startup-packet omission, auto caching, explicit
+  match/mismatch, connector conflicts and Listener quoting;
+  `TestLiveCompatibilityMode` passed in PG, A and B databases on openGauss
+  7.0.0 build 2397a86f over TLS `sslmode=require` on 2026-12-16.
+
+### Fixed
+
+- **Quoted COPY names no longer guess the quote style.** When a table, column
+  or schema name in `CopyIn`/`CopyInWithOptions` needs quoting and the
+  `sql_compatibility` probe fails or returns an unsupported mode, the error is
+  returned instead of falling back to double quotes. COPY now reuses the
+  physical connection's explicit validation or auto-mode cache through an
+  internal transaction request, avoiding a second probe inside the transaction.
+  `TestLiveQuotedIdentifiers` also passed in PG, A and B modes in the 2026-12-16
+  run.
+
+### Documentation
+
+- Recorded that `$n` placeholders remain canonical in every compatibility mode.
+  `compatibilityMode` does not select `?` or `:name`, the driver does not
+  rewrite them, and the wire protocol stays fixed. See the README, driver
+  design, feature matrix and development tracker.
+
 ## v0.2.0 — 2026-12-15
 
 Released from the tree that passed the 28-case live suite on openGauss 7.0.0

@@ -35,6 +35,12 @@ func CopyIn(tx *sql.Tx, table string, columns ...string) (*CopyInStatement, erro
 // With CopyFormatBinary, each field must be the value's binary representation
 // as []byte or string, and nil is NULL. The driver writes the PGCOPY header
 // once when the stream starts and the trailer when it finishes.
+//
+// A table or column that needs identifier quoting resolves the database
+// compatibility mode. With the default auto mode, an unresolved connection
+// probes SHOW sql_compatibility inside this transaction; a server-side probe
+// failure therefore aborts the transaction. Declare Config.CompatibilityMode
+// explicitly to validate the mode before a transaction begins.
 func CopyInWithOptions(tx *sql.Tx, table string, options CopyInOptions, columns ...string) (*CopyInStatement, error) {
 	if tx == nil {
 		return nil, errors.New("opengauss: CopyIn needs a transaction")
@@ -45,9 +51,11 @@ func CopyInWithOptions(tx *sql.Tx, table string, options CopyInOptions, columns 
 	}
 	mode := ""
 	if needsIdentifierQuoting(table, columns) {
-		if detected, detectErr := compatibilityModeTx(context.Background(), tx); detectErr == nil {
-			mode = detected
+		detected, err := compatibilityModeTx(context.Background(), tx)
+		if err != nil {
+			return nil, err
 		}
+		mode = detected
 	}
 	stmt, err := tx.Prepare(copyInSQLWithMode(mode, table, columns, normalized))
 	if err != nil {
@@ -180,15 +188,25 @@ func needsIdentifierQuoting(table string, columns []string) bool {
 	return false
 }
 
-// compatibilityModeTx reads the transaction's sql_compatibility value. It is
-// used only when a generated identifier needs quoting, so a COPY of simple
-// names does not pay for an extra round trip.
+// compatibilityModeTx asks the transaction's physical connection for its
+// resolved compatibility mode. QueryContext serves the internal request from
+// the connection cache, so COPY shares explicit validation and the auto-mode
+// single probe. It is used only when a generated identifier needs quoting, so
+// a COPY of simple names never asks for the mode.
 func compatibilityModeTx(ctx context.Context, tx *sql.Tx) (string, error) {
 	var mode string
-	if err := tx.QueryRowContext(ctx, compatibilityQuery).Scan(&mode); err != nil {
+	if err := tx.QueryRowContext(ctx, copyCompatibilityQuery).Scan(&mode); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(mode), nil
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return "", fmt.Errorf("opengauss: %s returned an empty value", compatibilityQuery)
+	}
+	actual, ok := canonicalCompatibilityMode(mode)
+	if !ok || actual == CompatibilityModeAuto {
+		return "", fmt.Errorf("opengauss: %s returned unsupported compatibility mode %q: use A, B, C, PG or D", compatibilityQuery, mode)
+	}
+	return string(actual), nil
 }
 
 // isSimpleIdentifier reports whether name is a lower-case SQL identifier that

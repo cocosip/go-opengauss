@@ -12,8 +12,10 @@ openGauss 7.0.0 in the PG, A and B compatibility modes (2026-11-27, 2026-12-01,
 2026-12-02, 2026-12-09 and 2026-12-14; see the tracker); the 2026-12-14 run
 added TLS `verify-full`, PG mode, logical decoding and COPY progress, on a
 server with the thread pool enabled. The 2026-12-09 run exercised MD5
-authentication. 5.x/6.x builds and HA remain open; thread-pool mode rejects
-LISTEN/NOTIFY. See
+authentication. The 2026-12-16 run checked the `compatibilityMode` declaration
+in PG, A and B modes: auto detection, explicit match and mismatch rejection
+passed over TLS `sslmode=require`, together with quoted-identifier COPY.
+5.x/6.x builds and HA remain open; thread-pool mode rejects LISTEN/NOTIFY. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
 acceptance state and [docs/feature-matrix.md](docs/feature-matrix.md) for the
 per-version evidence.
@@ -125,6 +127,7 @@ Precedence is DSN > service file > environment > `.pgpass`, as in libpq.
 | `connect_timeout` | Per-target connect and startup timeout in seconds. |
 | `target_session_attrs` | `any`, `read-write`, `read-only`, `primary`, `standby`, `prefer-standby`. |
 | `vector_types` | `off` (default) or `auto`; `auto` probes the vector family OIDs once per physical connection. |
+| `compatibilityMode` | `auto` (default), `A`, `B`, `C`, `PG` or `D`; declares the database SQL compatibility mode. `compatibility_mode` is accepted as an alias. |
 | `application_name`, `fallback_application_name` | Startup `application_name`. |
 | `options` | Startup `options` command-line string. |
 | `krbsrvname`, `krbspn` | GSSAPI service name (default `postgres`) and an explicit service principal. |
@@ -148,6 +151,33 @@ an explicit local error instead of being ignored: `sslcrl`, `sslcrldir`,
 `channel_binding`, `hostaddr`, `keepalives*`, `tcp_user_timeout`,
 `load_balance_hosts`, `replication` and `client_encoding`. `sslcert` material
 without its counterpart is rejected too.
+
+`compatibilityMode` describes the database's fixed SQL compatibility mode; it
+never changes the wire protocol or sets the server's mode. It is a driver
+setting and is not sent as a startup runtime parameter. Values are
+case-insensitive. In `auto` mode, generated SQL that depends on the mode
+(currently identifier quoting in `CopyIn`/`CopyInWithOptions` and `Listener`)
+reads `SHOW sql_compatibility` once per physical connection and caches it. An
+explicit concrete mode is validated against that report when the physical
+connection opens; a mismatch fails with both values. One connector rejects
+two different modes reported by its connections, and an empty, unknown or
+`auto` server report is refused rather than guessed. Under `auto`, simple
+lower-case identifiers skip the probe and ordinary `$n` queries never issue
+it. A quoted identifier uses backticks in B mode and standard double quotes in
+PG, A, C and D modes. One exception is a quoted `CopyIn` on an `auto`
+connection whose mode has not been resolved yet: its first probe runs on the
+transaction's pinned session after `BEGIN`, so a server-side probe failure
+aborts that transaction. Declare a concrete `compatibilityMode` to validate
+before any transaction starts.
+
+SQL placeholders are `$1`, `$2`, ... in every compatibility mode. The driver
+sends SQL unchanged and does **not** rewrite `?` or `:name`. Those are client
+API conventions, not wire-protocol requirements: `?` can also be a JSONB
+operator, and in B mode it becomes a parameter marker only when a session
+setting such as dolphin's compatibility switch is enabled. Choosing a
+different placeholder style by database mode would therefore change SQL
+meaning or depend on session state. Continue to emit numbered `$n`
+placeholders from application SQL and ORM dialects.
 
 `vector_types=auto` runs one `pg_catalog.pg_type` query after the session is
 ready and caches the result on that physical connection. A 5.x server, or a

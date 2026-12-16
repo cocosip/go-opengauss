@@ -57,6 +57,64 @@ func (m VectorTypesMode) valid() bool {
 	return false
 }
 
+// CompatibilityMode declares the SQL compatibility mode of the target
+// database. It is a client-side declaration of the server's fixed database
+// mode: it never changes the wire protocol or the server's mode. The zero
+// value selects automatic detection through SHOW sql_compatibility when a
+// generated statement needs the mode.
+type CompatibilityMode string
+
+const (
+	// CompatibilityModeAuto resolves the mode from the server once a physical
+	// connection needs to generate a mode-dependent statement.
+	CompatibilityModeAuto CompatibilityMode = "auto"
+	CompatibilityModeA    CompatibilityMode = "A"
+	CompatibilityModeB    CompatibilityMode = "B"
+	CompatibilityModeC    CompatibilityMode = "C"
+	CompatibilityModePG   CompatibilityMode = "PG"
+	CompatibilityModeD    CompatibilityMode = "D"
+)
+
+// canonicalCompatibilityMode folds accepted names to their canonical values.
+func canonicalCompatibilityMode(value string) (CompatibilityMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "auto":
+		return CompatibilityModeAuto, true
+	case "a":
+		return CompatibilityModeA, true
+	case "b":
+		return CompatibilityModeB, true
+	case "c":
+		return CompatibilityModeC, true
+	case "pg":
+		return CompatibilityModePG, true
+	case "d":
+		return CompatibilityModeD, true
+	default:
+		return "", false
+	}
+}
+
+// parseCompatibilityMode validates a configured declaration.
+func parseCompatibilityMode(value string) (CompatibilityMode, error) {
+	mode, ok := canonicalCompatibilityMode(value)
+	if !ok {
+		return "", fmt.Errorf("opengauss: unsupported compatibilityMode %q: use auto, A, B, C, PG or D", value)
+	}
+	return mode, nil
+}
+
+// isCompatibilityModeParam recognizes the canonical DSN spelling and the
+// lowercase/underscore forms produced by URL query parsing or libpq-style DSNs.
+func isCompatibilityModeParam(key string) bool {
+	switch strings.ToLower(key) {
+	case "compatibilitymode", "compatibility_mode":
+		return true
+	default:
+		return false
+	}
+}
+
 // Target is one endpoint. A Host that starts with "/" names a Unix-domain
 // socket directory; every other host is a TCP address. A connector tries its
 // targets in order.
@@ -185,6 +243,11 @@ type Config struct {
 	// probes once per physical connection.
 	VectorTypes VectorTypesMode
 
+	// CompatibilityMode declares the database SQL compatibility mode. Empty
+	// and CompatibilityModeAuto resolve it from the server when needed; a
+	// concrete mode is checked against the server report.
+	CompatibilityMode CompatibilityMode
+
 	// passfile and passfileExplicit remember where a missing password may be
 	// resolved, so each target can be matched against its own entry.
 	passfile         string
@@ -201,6 +264,11 @@ type Config struct {
 	// dialFunc opens network connections; nil means net.Dialer. Packets on a
 	// CancelRequest do not use it.
 	dialFunc DialFunc
+
+	// compatibilityPin records the server mode observed by the first
+	// connection that needed it, so one connector cannot silently mix
+	// databases with different compatibility modes.
+	compatibilityPin *compatibilityPin
 }
 
 // String returns a description of the endpoints with the password removed. It
@@ -586,13 +654,38 @@ func splitEndpoint(endpoint string) (host, port string, hasPort bool, err error)
 // defaults.
 func newConfig(values map[string]string) (*Config, error) {
 	cfg := &Config{
-		SSLMode:     SSLModePrefer,
-		VectorTypes: VectorTypesOff,
+		SSLMode:           SSLModePrefer,
+		VectorTypes:       VectorTypesOff,
+		CompatibilityMode: CompatibilityModeAuto,
+	}
+	compatSet := false
+	var declared CompatibilityMode
+	for key, value := range values {
+		if !isCompatibilityModeParam(key) {
+			continue
+		}
+		if strings.IndexByte(value, 0) >= 0 {
+			return nil, fmt.Errorf("opengauss: connection parameter %q contains a NUL byte", key)
+		}
+		mode, err := parseCompatibilityMode(value)
+		if err != nil {
+			return nil, err
+		}
+		if compatSet && declared != mode {
+			return nil, fmt.Errorf("opengauss: conflicting compatibilityMode values %q and %q", declared, mode)
+		}
+		declared, compatSet = mode, true
+	}
+	if compatSet {
+		cfg.CompatibilityMode = declared
 	}
 	var fallbackApplicationName string
 	for key, value := range values {
 		if strings.IndexByte(value, 0) >= 0 {
 			return nil, fmt.Errorf("opengauss: connection parameter %q contains a NUL byte", key)
+		}
+		if isCompatibilityModeParam(key) {
+			continue
 		}
 		switch key {
 		case "host", "port":
@@ -688,6 +781,18 @@ func (cfg *Config) normalize(hostValue string, hostSet bool, portValue string, p
 	if cfg.VectorTypes == "" {
 		cfg.VectorTypes = VectorTypesOff
 	}
+	if cfg.CompatibilityMode == "" {
+		cfg.CompatibilityMode = CompatibilityModeAuto
+	} else {
+		mode, err := parseCompatibilityMode(string(cfg.CompatibilityMode))
+		if err != nil {
+			return err
+		}
+		cfg.CompatibilityMode = mode
+	}
+	if cfg.compatibilityPin == nil {
+		cfg.compatibilityPin = &compatibilityPin{}
+	}
 	if err := cfg.checkTextFields(); err != nil {
 		return err
 	}
@@ -697,6 +802,9 @@ func (cfg *Config) normalize(hostValue string, hostSet bool, portValue string, p
 		}
 		if strings.IndexByte(key, 0) >= 0 || strings.IndexByte(value, 0) >= 0 {
 			return fmt.Errorf("opengauss: runtime parameter %q contains a NUL byte", key)
+		}
+		if isCompatibilityModeParam(key) {
+			return fmt.Errorf("opengauss: runtime parameter %q is already set by the driver", key)
 		}
 		switch strings.ToLower(key) {
 		case "user", "password", "database", "dbname", "client_encoding", "application_name", "options", "passfile", "service":

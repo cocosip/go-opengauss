@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/cocosip/go-opengauss/internal/proto"
 )
@@ -101,11 +102,46 @@ func parseServerBool(value driver.Value) (bool, error) {
 
 const compatibilityQuery = "SHOW sql_compatibility"
 
-// compatibilityMode reads the session's sql_compatibility value ("PG", "A" or
-// "B") once and caches it. It is only called when an identifier needs quoting,
-// so a connection that never uses a reserved or mixed-case name pays no round
-// trip. A B database reads a double-quoted token as a string, while a
-// backtick-quoted token is an identifier; the cached value selects the quote.
+// copyCompatibilityQuery is the transaction-local request CopyIn sends through
+// database/sql. The driver intercepts it and delegates to the physical
+// connection's cached compatibilityMode, so CopyIn shares the per-connection
+// cache and validation instead of probing the server again. The trailing
+// comment keeps it distinct from a caller's own SHOW statement and never
+// reaches the server.
+const copyCompatibilityQuery = compatibilityQuery + " /* opengauss copy */"
+
+// compatibilityPin enforces one server compatibility mode per connector. The
+// connector shares it across its physical connections; a fresh Config starts
+// with its own pin.
+type compatibilityPin struct {
+	mu   sync.Mutex
+	mode CompatibilityMode
+}
+
+func (p *compatibilityPin) observe(actual CompatibilityMode) error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.mode == "" {
+		p.mode = actual
+		return nil
+	}
+	if p.mode != actual {
+		return fmt.Errorf("opengauss: connector compatibilityMode conflict: sql_compatibility %s was already observed, server now reports %s", p.mode, actual)
+	}
+	return nil
+}
+
+// compatibilityMode resolves and caches the session's sql_compatibility value.
+// It is only called when generated SQL needs the mode, so a connection that
+// never quotes a reserved or mixed-case identifier pays no extra round trip.
+// The server report must be a concrete supported mode; a configured concrete
+// CompatibilityMode must match it. An auto connection pins the first observed
+// mode for its connector, so later connections cannot silently use another.
+// When a quoted COPY is the first auto-mode need, this runs on its transaction's
+// pinned session; a server-side probe failure leaves that transaction failed.
 func (c *conn) compatibilityMode(ctx context.Context) (string, error) {
 	if c.compatibility != "" {
 		return c.compatibility, nil
@@ -135,6 +171,26 @@ func (c *conn) compatibilityMode(ctx context.Context) (string, error) {
 	if mode == "" {
 		return "", fmt.Errorf("opengauss: %s returned an empty value", compatibilityQuery)
 	}
-	c.compatibility = mode
-	return mode, nil
+	actual, ok := canonicalCompatibilityMode(mode)
+	if !ok || actual == CompatibilityModeAuto {
+		return "", fmt.Errorf("opengauss: %s returned unsupported compatibility mode %q: use A, B, C, PG or D", compatibilityQuery, mode)
+	}
+	declared := CompatibilityModeAuto
+	if c.config != nil && c.config.CompatibilityMode != "" {
+		configured, valid := canonicalCompatibilityMode(string(c.config.CompatibilityMode))
+		if !valid {
+			return "", fmt.Errorf("opengauss: unsupported configured compatibilityMode %q", c.config.CompatibilityMode)
+		}
+		declared = configured
+	}
+	if declared != CompatibilityModeAuto && declared != actual {
+		return "", fmt.Errorf("opengauss: compatibilityMode %s conflicts with sql_compatibility %s reported by %s", declared, actual, compatibilityQuery)
+	}
+	if c.config != nil {
+		if err := c.config.compatibilityPin.observe(actual); err != nil {
+			return "", err
+		}
+	}
+	c.compatibility = string(actual)
+	return c.compatibility, nil
 }

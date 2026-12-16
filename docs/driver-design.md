@@ -11,7 +11,7 @@ Design baseline: 2026-12-01 (`v0.1.0`). An application imports one module, suppl
 | Configuration | Accept libpq-style keyword/value DSNs and PostgreSQL-style URLs, positional parameters and SQLSTATE. The caller selects endpoints, TLS policy and desired role. The driver determines server capabilities. |
 | Migration | Existing standard-library callers using the opengauss name can keep their calls. The upstream package also registers mogdb. Callers of that alias must change the name. Loading both drivers under the same name would cause duplicate registration. `Array` follows the upstream `pq.Array` surface (including the typed slices, `GenericArray` and `ArrayDelimiter`, with primitive element kinds added for scanning); `CopyIn` streams rows and validates the server response instead of returning a SQL string, and `Listener`, GSS and the vector helpers keep their documented differences. |
 | Endpoints | Start with the native openGauss wire protocol. B-compatible databases, MySQL wire listeners and oGRAC have separate acceptance criteria. The oGRAC release notes list JDBC and ODBC, and its architecture page also lists the oGRAC C driver. The F13 investigation and its decisions are recorded in [the feature matrix](feature-matrix.md#protocol-and-edition-research-f13). |
-| SQL | Pass application SQL, parameters and server errors through. Indexes, installed extensions and server syntax determine what the database can execute. |
+| SQL | Pass application SQL, parameters and server errors through. Numbered `$n` placeholders are the driver's SQL convention in every compatibility mode; `?` and `:name` are not rewritten. Indexes, installed extensions and server syntax determine what the database can execute. |
 
 ```go
 import (
@@ -99,7 +99,56 @@ Preserve applicable upstream copyrights and licenses when porting files. Review 
 | Role selection | Check recovery role separately from transaction_read_only. Enforce primary, standby, read-write and read-only when requested. any requires no role. For prefer-standby, search for an available standby before falling back to an eligible node. Upstream groups prefer-standby with any. Test primary-first address ordering. |
 | Optional features | Probe on first relevant use. Resolve type identity from namespace and pg_type, including extension or built-in vector types. Select optional catalog queries only when their dependencies are available. Basic queries must work for accounts without access to management views. `DetectVectorTypes` implements the vector part: it reads the `vector`, `halfvec` and `sparsevec` OIDs from `pg_catalog.pg_type`, caches their names per physical session, and leaves the hardcoded 7.x names in place when the probe reports the type absent. `vector_types=auto` runs the same probe once at connect time and is off by default; a probe error leaves the names unknown unless the session itself is unusable. |
 
-Keep capability state per physical connection as available, unavailable or unknown, together with its evidence. Missing permissions or ambiguous identity leave a capability unknown. Use an equivalent basic path when available, such as a known textual representation. Return a specific error for an unfulfilled explicit driver request. Preserve the server's original error for application SQL. Rebuild observations on reconnect or failover and refresh facts affected by session settings. Keep probes outside user transactions and in-flight results, where a failed or interleaved query could invalidate the session.
+Keep capability state per physical connection as available, unavailable or unknown, together with its evidence. Missing permissions or ambiguous identity leave a capability unknown. Use an equivalent basic path when available, such as a known textual representation. Return a specific error for an unfulfilled explicit driver request. Preserve the server's original error for application SQL. Rebuild observations on reconnect or failover and refresh facts affected by session settings. Keep probes outside user transactions and in-flight results, where a failed or interleaved query could invalidate the session; the quoted-COPY auto-mode exception is described under Compatibility mode declaration.
+
+### Compatibility mode declaration
+
+`Config.CompatibilityMode` and the DSN setting `compatibilityMode` (alias
+`compatibility_mode`; URL keys arrive lowercased) declare the database's fixed
+SQL compatibility mode. Accepted values are `auto` (the zero value and
+default), `A`, `B`, `C`, `PG` and `D`, case-insensitively. The setting selects
+only verified client semantics for generated SQL; it is not a startup runtime
+parameter, does not alter protocol 3.51, and cannot change the database mode.
+Invalid values and conflicting spellings in one DSN fail locally.
+
+An explicit concrete mode is validated after authentication when each
+physical connection opens: `SHOW sql_compatibility` must report the same
+concrete mode, and a mismatch fails at the `compatibility_mode` stage with both
+values. `auto` stays lazy and runs the same probe only when generated SQL needs
+the mode, caching the result on that physical connection. A server report of
+empty, `auto` or an unknown mode is refused rather than guessed. The first
+observed mode is pinned on the connector; a later connection reporting another
+mode fails instead of mixing semantics in one pool.
+
+`CopyIn` is a package function that receives only a `*sql.Tx`, so under `auto`
+its first mode-dependent operation must resolve the mode on that transaction's
+pinned session rather than on a separate connection. When a quoted COPY is the
+first such operation, the single `SHOW sql_compatibility` runs after `BEGIN` and
+its result is cached on the physical connection for later COPY and listener
+work. A server-side probe failure leaves the open transaction failed and the
+COPY returns the error, so the caller must roll back. Declaring a concrete
+`compatibilityMode` validates the mode while the connection opens, before any
+transaction, and avoids this probe. `Listener` resolves auto mode outside any
+user transaction when its dedicated session opens.
+
+Currently the mode controls generated identifier quoting: `CopyIn`,
+`CopyInWithOptions` and `Listener` use backticks in B mode and standard double
+quotes in PG, A, C and D. For `auto`, a simple lower-case identifier is
+unchanged and skips the probe; for a quoted name, a failed or unknown probe is
+returned instead of falling back to a quote style. An explicitly declared mode
+is already validated before a transaction can reach COPY, and COPY reuses that
+connection cache instead of issuing a second probe. Server semantics such as
+A-mode empty-string-as-NULL, B-mode bare numeric rounding and C/D upsert syntax
+are not emulated by the driver.
+
+Placeholders are deliberately independent of the mode. `$n` remains the
+canonical syntax sent to the server in all modes, and application SQL is passed
+through unchanged: the driver does not rewrite `?` or `:name`. Those forms are
+client conventions and collide with SQL syntax (`?` can be an operator, `:`
+appears in casts and procedural code); B mode's acceptance of `?` depends on a
+dolphin session setting. Any future client-side placeholder normalization is a
+separate explicit feature, not a consequence of `compatibilityMode` or of the
+server mode.
 
 ## Queries, data and recovery
 

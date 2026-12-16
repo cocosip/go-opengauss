@@ -2244,6 +2244,106 @@ func TestLiveQuotedIdentifiers(t *testing.T) {
 	}
 }
 
+// TestLiveCompatibilityMode verifies auto detection, an explicit matching
+// declaration and rejection of a conflicting declaration against a live
+// server. It is skipped unless OPENGAUSS_DSN is set.
+func TestLiveCompatibilityMode(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	db := sql.OpenDB(mustConnectorFromConfig(t, *cfg))
+	var report string
+	if err := db.QueryRowContext(ctx, "SHOW sql_compatibility").Scan(&report); err != nil {
+		_ = db.Close()
+		t.Fatalf("SHOW sql_compatibility: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	actual, ok := canonicalCompatibilityMode(report)
+	if !ok || actual == CompatibilityModeAuto {
+		t.Fatalf("server reported unsupported sql_compatibility %q", report)
+	}
+
+	// Auto stays lazy: the physical session resolves the mode on demand.
+	autoCfg := *cfg
+	autoCfg.CompatibilityMode = CompatibilityModeAuto
+	autoCfg.compatibilityPin = nil
+	autoConnector := mustConnectorFromConfig(t, autoCfg)
+	autoPhysical, err := autoConnector.Connect(ctx)
+	if err != nil {
+		t.Fatalf("auto Connect: %v", err)
+	}
+	mode, err := autoPhysical.(*conn).compatibilityMode(ctx)
+	if err != nil {
+		_ = autoPhysical.Close()
+		t.Fatalf("auto compatibilityMode: %v", err)
+	}
+	if mode != string(actual) {
+		_ = autoPhysical.Close()
+		t.Fatalf("auto mode = %q, want %q", mode, actual)
+	}
+	if err := autoPhysical.Close(); err != nil {
+		t.Fatalf("auto Close: %v", err)
+	}
+
+	// An explicit matching declaration is validated while connecting.
+	matchCfg := *cfg
+	matchCfg.CompatibilityMode = actual
+	matchCfg.compatibilityPin = nil
+	matchPhysical, err := mustConnectorFromConfig(t, matchCfg).Connect(ctx)
+	if err != nil {
+		t.Fatalf("matching explicit Connect: %v", err)
+	}
+	if mode, err := matchPhysical.(*conn).compatibilityMode(ctx); err != nil || mode != string(actual) {
+		_ = matchPhysical.Close()
+		t.Fatalf("explicit mode = %q, %v; want %q", mode, err, actual)
+	}
+	if err := matchPhysical.Close(); err != nil {
+		t.Fatalf("explicit Close: %v", err)
+	}
+
+	// A conflicting declaration must fail with a local compatibility error.
+	other := CompatibilityModeB
+	if actual == CompatibilityModeB {
+		other = CompatibilityModeA
+	}
+	mismatchCfg := *cfg
+	mismatchCfg.CompatibilityMode = other
+	mismatchCfg.compatibilityPin = nil
+	mismatchPhysical, err := mustConnectorFromConfig(t, mismatchCfg).Connect(ctx)
+	if err == nil {
+		_ = mismatchPhysical.Close()
+		t.Fatal("Connect accepted a conflicting explicit compatibilityMode")
+	}
+	var serverErr *Error
+	if errors.As(err, &serverErr) {
+		t.Fatalf("mismatch error = %v, want a local compatibility error", err)
+	}
+	for _, want := range []string{"compatibilityMode", string(other), "sql_compatibility", string(actual)} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("mismatch error = %q, want substring %q", err, want)
+		}
+	}
+}
+
+func mustConnectorFromConfig(t *testing.T, cfg Config) *Connector {
+	t.Helper()
+	connector, err := NewConnectorFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig: %v", err)
+	}
+	return connector
+}
+
 // TestLiveNoticeHandler checks that a NOTICE from a real server reaches the
 // handler configured on a pooled connection.
 func TestLiveNoticeHandler(t *testing.T) {

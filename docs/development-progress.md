@@ -236,6 +236,54 @@ was required before the table-creating cases could run as the business account.
   scripted releases in one process; live: `TestLiveCapabilities` passed on
   7.0.0. A live 5.x/6.x run still needs those endpoints.
 
+### 2026-12-16 compatibilityMode work
+
+- [x] **Mode declaration and DSN parsing.** `Config.CompatibilityMode` and
+  `compatibilityMode` accept `auto` (default), `A`, `B`, `C`, `PG` and `D`;
+  values are case-insensitive and `compatibility_mode` is accepted as an
+  alias. The setting is validated locally, conflicts are rejected and it is
+  never sent in the startup packet. Offline:
+  `TestCompatibilityModeFromDSN`,
+  `TestCompatibilityModeConfigCanonicalizesAndDefaults`,
+  `TestCompatibilityModeRejectsInvalidAndConflictingDeclarations`,
+  `TestCompatibilityModeIsNotSentInStartupPacket`.
+- [x] **Explicit validation and auto resolution.** An explicit concrete mode
+  is checked once when a physical connection opens; a conflict fails at the
+  `compatibility_mode` stage with both values. `auto` runs
+  `SHOW sql_compatibility` only when generated SQL needs the mode, caches it
+  per connection, rejects empty/unknown/`auto` reports and pins the first
+  observed mode for the connector. Offline:
+  `TestCompatibilityModeAutoProbesOncePerConnection`,
+  `TestCompatibilityModeExplicitDeclarationMatchesServer`,
+  `TestCompatibilityModeExplicitDeclarationRejectsServerMismatch`,
+  `TestCompatibilityModeRejectsUnknownServerReport`,
+  `TestConnectorRejectsConflictingObservedCompatibilityModes`.
+- [x] **Identifier quoting and COPY failures.** Generated identifiers remain
+  backtick-quoted in B mode and double-quoted in PG/A/C/D; Listener and COPY
+  use the resolved mode. A quoted COPY identifier returns a failed probe
+  instead of silently guessing double quotes. Offline:
+  `TestListenerUsesExplicitCompatibilityMode`,
+  `TestListenerRejectsServerCompatibilityMismatch`,
+  `TestCopyInQuotedNamesDoNotGuessCompatibilityMode`,
+  `TestCopyInReusesConnectionCompatibilityCache`,
+  `TestCopyInAutoModeCachesAfterFirstProbe`. Under `auto`, the first quoted
+  COPY on an unresolved connection probes on the transaction's pinned session
+  after `BEGIN`; a server-side probe failure aborts that transaction. An
+  explicit mode is validated before any transaction and avoids the probe.
+- [x] **Placeholders stay `$n`.** No `?`/`:name` rewriting was added:
+  `compatibilityMode` describes server SQL semantics, not a client placeholder
+  style. This decision is recorded in the README and driver design.
+- [x] **Live acceptance.** On 2026-12-16 `TestLiveCompatibilityMode` and
+  `TestLiveQuotedIdentifiers` passed in `appdb` (PG), `appdb_a` (A) and
+  `appdb_b` (B) against openGauss 7.0.0 build 2397a86f at
+  `172.16.2.101:5432` with `appuser`, `sslmode=require` and Go 1.27.4
+  windows/amd64: 2/2 tests in each database. The server has no C or D database,
+  so those modes have offline coverage only here. The full `TestLive` suite
+  also passed in all three databases as `ogadmin` over `sslmode=require`;
+  every run skipped only `TestLiveNotifications` (LISTEN is rejected in
+  thread-pool mode with SQLSTATE 0A000) and `TestLiveTLS`
+  (`OPENGAUSS_SSLROOTCERT` was not supplied).
+
 ## Live acceptance
 
 Use the same driver binary and test cases for each target. Record exact builds within each family. Start with the applicable F01-F06 cases, then run the feature-specific cases below. A successful patch or configuration covers only that recorded combination.
@@ -277,6 +325,8 @@ Append one row per run. Use passed, failed, not applicable on server, or environ
 | 2026-12-14 | working tree after `fdf9dd7` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG mode | `sslmode=verify-full` with the server CA; TLSv1.3; SHA256; kernel vector types; `enable_thread_pool=on`; `wal_level=logical`; schema `public` | `TestLive*` (21 cases, including TLS, logical decoding and COPY progress; `TestLiveNotifications` skipped by the thread pool) | passed, one skip | `OPENGAUSS_DSN=... OPENGAUSS_SSLROOTCERT=... go test -run '^TestLive' -v .`; details in the 2026-12-14 section |
 | 2026-12-14 | working tree after `fdf9dd7` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, A mode | `sslmode=verify-full` with the server CA; TLSv1.3; SHA256; `enable_thread_pool=on`; `wal_level=logical` | `TestLive*` (21 cases, including the A-mode negative numeric scale and the empty-string/date rules; `TestLiveNotifications` skipped) | passed, one skip | same command with `dbname=<A-mode database>`; the function example needs a sysadmin account |
 | 2026-12-14 | working tree after `fdf9dd7` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, B mode | `sslmode=verify-full` with the server CA; TLSv1.3; SHA256; `enable_thread_pool=on`; `wal_level=logical` | `TestLive*` (21 cases; the B-mode COPY and listener identifier fix is exercised, `ON CONFLICT` is recorded as unavailable and `TestLiveNotifications` is skipped) | passed, one skip | same command with `dbname=<B-mode database>`; the B-mode COPY cases failed with SQLSTATE 42601 before the identifier fix |
+| 2026-12-16 | working tree on `feat/compatibility-mode` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG, A and B modes | `sslmode=require`; TLSv1.3; SHA256; `enable_thread_pool=on`; `wal_level=logical`; `appuser` | `TestLiveCompatibilityMode`, `TestLiveQuotedIdentifiers` (2 cases per database) | passed in `appdb`, `appdb_a` and `appdb_b` | `OPENGAUSS_DSN=... dbname=<database> sslmode=require go test -run '^TestLiveCompatibilityMode$' -count=1 -v .` and `-run '^TestLiveQuotedIdentifiers$'`; password and secret redacted |
+| 2026-12-16 | working tree on `feat/compatibility-mode` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG, A and B modes | `sslmode=require`; TLSv1.3; SHA256; `enable_thread_pool=on`; `wal_level=logical`; `ogadmin` | full `TestLive` suite (each database) | passed in `appdb`, `appdb_a` and `appdb_b`; 2 environment skips per database (`TestLiveNotifications`, `TestLiveTLS`) | `OPENGAUSS_DSN=... dbname=<database> sslmode=require go test -run '^TestLive' -count=1 -timeout 5m -v .`; password redacted |
 
 ## Release checks
 

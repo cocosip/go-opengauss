@@ -96,6 +96,10 @@ func buildConnector(config *Config) (*Connector, error) {
 		}
 		config.tlsConfig = tlsConfig
 	}
+	// Pin the server compatibility mode per Connector. A Config value reused to
+	// build another Connector must not inherit the first Connector's observed
+	// mode.
+	config.compatibilityPin = &compatibilityPin{}
 	return &Connector{config: config}, nil
 }
 

@@ -27,6 +27,7 @@ const (
 	stageTLS            = "tls"
 	stageStartup        = "startup"
 	stageAuthentication = "authentication"
+	stageCompatibility  = "compatibility_mode"
 	stageSessionState   = "target_session_attrs"
 	stageCapabilities   = "capabilities"
 )
@@ -118,8 +119,9 @@ type conn struct {
 	capabilities      Capabilities
 	capabilitiesKnown bool
 
-	// compatibility caches SHOW sql_compatibility after the listener or a
-	// quoted COPY first needs to know how the database quotes identifiers.
+	// compatibility caches the resolved SHOW sql_compatibility value. An
+	// explicit declaration sets it while connecting; auto fills it when a
+	// listener or quoted COPY first needs the mode.
 	compatibility string
 
 	// An open COPY stream owns the session until CopyDone: copying records
@@ -327,6 +329,17 @@ func connectOnce(ctx context.Context, cfg *Config, target Target, password strin
 	watcher.stop()
 	if err := netConn.SetDeadline(time.Time{}); err != nil {
 		return nil, &stageError{stageDial, err}
+	}
+
+	// An explicit declaration is a constraint on the physical session, so it
+	// is checked once after authentication. Auto stays lazy and probes only
+	// when generated SQL needs the mode, keeping ordinary $n queries free of
+	// an extra round trip.
+	if cfg.CompatibilityMode != "" && cfg.CompatibilityMode != CompatibilityModeAuto {
+		if _, err := c.compatibilityMode(ctx); err != nil {
+			_ = c.Close()
+			return nil, &stageError{stageCompatibility, err}
+		}
 	}
 
 	c.logAttrs(ctx, slog.LevelInfo, "connected",

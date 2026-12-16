@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"strconv"
@@ -43,6 +44,13 @@ func (c *conn) ExecContext(ctx context.Context, statement string, args []driver.
 func (c *conn) QueryContext(ctx context.Context, statement string, args []driver.NamedValue) (driver.Rows, error) {
 	if err := validateQuery(statement); err != nil {
 		return nil, err
+	}
+	if statement == copyCompatibilityQuery {
+		mode, err := c.compatibilityMode(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &compatibilityRows{mode: mode}, nil
 	}
 	kind, clauseEnd := copyDirection(statement)
 	switch kind {
@@ -482,4 +490,28 @@ func (c *conn) drainUntilReady() error {
 func commandTag(body []byte) string {
 	r := &proto.ReadBuf{B: body}
 	return r.String()
+}
+
+// compatibilityRows serves CopyIn's internal mode request from the physical
+// connection cache. It returns the same one-column text row as
+// SHOW sql_compatibility without sending a second query.
+type compatibilityRows struct {
+	mode     string
+	returned bool
+}
+
+func (r *compatibilityRows) Columns() []string { return []string{"sql_compatibility"} }
+
+func (r *compatibilityRows) Close() error {
+	r.returned = true
+	return nil
+}
+
+func (r *compatibilityRows) Next(dest []driver.Value) error {
+	if r.returned {
+		return io.EOF
+	}
+	r.returned = true
+	dest[0] = r.mode
+	return nil
 }

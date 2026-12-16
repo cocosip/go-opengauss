@@ -146,6 +146,52 @@ earlier TLS deferral and advances these rows:
   open COPY stream is refused. Covered by the offline capability tests
   (including two fake releases in one process) and `TestLiveCapabilities`.
 
+## 2026-12-16 compatibilityMode update
+
+- **Mode declaration:** `Config.CompatibilityMode` and
+  `compatibilityMode=auto|A|B|C|PG|D` (with `compatibility_mode` also accepted)
+  are implemented. Values are case-insensitive and never
+  enter the startup packet; invalid or conflicting declarations fail locally.
+  Covered by `TestCompatibilityModeFromDSN`,
+  `TestCompatibilityModeConfigCanonicalizesAndDefaults`,
+  `TestCompatibilityModeRejectsInvalidAndConflictingDeclarations` and
+  `TestCompatibilityModeIsNotSentInStartupPacket`.
+- **Server validation and pinning:** an explicit mode is checked once when a
+  physical connection opens; `auto` resolves it lazily through
+  `SHOW sql_compatibility` only when generated SQL needs quoting. Mismatches,
+  empty/unknown/`auto` server reports, and conflicting modes across one
+  connector are errors. The per-connection cache and connector pin are covered
+  by `TestCompatibilityModeAutoProbesOncePerConnection`,
+  `TestCompatibilityModeExplicitDeclarationMatchesServer`,
+  `TestCompatibilityModeExplicitDeclarationRejectsServerMismatch`,
+  `TestCompatibilityModeRejectsUnknownServerReport` and
+  `TestConnectorRejectsConflictingObservedCompatibilityModes`.
+- **Generated identifiers and COPY failures:** `CopyIn`, `CopyInWithOptions`
+  and `Listener` use the resolved mode (B backticks, PG/A/C/D double quotes).
+  A quoted COPY name no longer falls back to double quotes when the probe
+  fails; the probe error is returned. Covered by
+  `TestListenerUsesExplicitCompatibilityMode`,
+  `TestListenerRejectsServerCompatibilityMismatch` and
+  `TestCopyInQuotedNamesDoNotGuessCompatibilityMode`; COPY reuses the
+  connection's explicit validation or auto cache without a second probe,
+  covered by `TestCopyInReusesConnectionCompatibilityCache` and
+  `TestCopyInAutoModeCachesAfterFirstProbe`. Under `auto`, a quoted COPY that
+  resolves the mode for the first time probes on its transaction's pinned
+  session after `BEGIN`; a server-side probe failure aborts that transaction.
+  An explicit mode is validated before any transaction and avoids this probe.
+- **Placeholders unchanged:** `$n` remains canonical in every mode and the
+  driver does not rewrite `?` or `:name`. `compatibilityMode` never selects a
+  placeholder syntax or changes the wire protocol.
+- **Live run:** on 2026-12-16 against openGauss 7.0.0 build 2397a86f at
+  `172.16.2.101:5432` over TLS `sslmode=require`, `TestLiveCompatibilityMode`
+  and `TestLiveQuotedIdentifiers` passed in each of `appdb` (PG), `appdb_a`
+  (A) and `appdb_b` (B) as the database owner. This server has no C or D
+  database, so those declarations remain offline-only; 5.x/6.x remain
+  unmeasured. The full `TestLive` suite also passed in all three databases as
+  `ogadmin` over `sslmode=require`; each run had two environment skips:
+  `TestLiveNotifications` (LISTEN is rejected in thread-pool mode) and
+  `TestLiveTLS` (`OPENGAUSS_SSLROOTCERT` was not supplied).
+
 ## Upstream feature parity
 
 The reference client is `openGauss-connector-go-pq` at `1b2ca1e` (see the
