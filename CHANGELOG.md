@@ -4,6 +4,18 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
+## v0.3.1 — 2026-12-17
+
+### Fixed
+
+- **B-mode identifiers containing backticks.** `CopyIn`/`CopyInWithOptions` and
+  `Listener` now emit `U&"..."` identifiers (with doubled backslashes and double
+  quotes) when a B-mode identifier itself contains a backtick, because B mode's
+  backtick syntax cannot escape an embedded backtick. Covered by
+  `TestCopyInSQLIdentifierModes`,
+  `TestListenerCommandsQuoteBacktickChannelInBMode`, and the updated
+  `TestLiveQuotedIdentifiers`.
+
 ## v0.3.0 — 2026-12-17
 
 Released from the tree that passed the 28-case live suite on openGauss 7.0.0

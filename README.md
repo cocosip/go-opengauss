@@ -5,22 +5,22 @@ A pure-Go [`database/sql`](https://pkg.go.dev/database/sql) driver for
 protocol (3.51) with no cgo, no external client libraries and no C compiler at
 build time.
 
-The latest published release is `v0.3.0`. Implementation and offline protocol
-tests are complete for the features below; `v0.3.0` adds the SQL compatibility
-mode declaration (`Config.CompatibilityMode` and `compatibilityMode`) and
-mode-aware quoted identifiers. Live acceptance covers openGauss 7.0.0 in the
-PG, A and B compatibility modes. On 2026-12-17 the full 28-case live suite
-passed in all three mode databases over `sslmode=require` with the server CA:
-27 passed per database and only the thread-pool `TestLiveNotifications` case
-skipped. 5.x/6.x builds, C/D modes and HA remain open; thread-pool mode rejects
-LISTEN. See
+Implementation and offline protocol tests are complete for the features below,
+including the SQL compatibility mode declaration (`Config.CompatibilityMode` and
+`compatibilityMode`) and mode-aware quoted identifiers (`CopyIn` and `Listener`,
+using backticks in B mode or `U&"..."` when a B-mode name contains a backtick).
+Live acceptance covers openGauss 7.0.0 in the PG, A and B compatibility modes.
+On 2026-12-17 the 28-case live suite ran in all three mode databases over
+`sslmode=require` with the server CA: 27 passed per database and only the
+thread-pool `TestLiveNotifications` case skipped. 5.x/6.x builds, C/D modes and
+HA remain open; thread-pool mode rejects LISTEN. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
-acceptance state and [docs/feature-matrix.md](docs/feature-matrix.md) for the
-per-version evidence.
+acceptance state, [docs/feature-matrix.md](docs/feature-matrix.md) for the
+feature matrix, and [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Requirements
 
-- Go 1.26 or newer (`go.mod` declares `go 1.26.0`).
+- A Go toolchain matching or newer than the version declared in [go.mod](go.mod).
 - Any openGauss build that accepts protocol 3.51, SHA256, MD5-SHA256, SM3, MD5
   or cleartext password authentication.
 
@@ -34,7 +34,7 @@ The module is public and recorded by `sum.golang.org`, so the default
 `GOSUMDB`, `GOPRIVATE` and `GOFLAGS` settings install it; no `GOSUMDB=off` or
 `GOPRIVATE=github.com/cocosip/*` workaround is needed. A first lookup of a
 brand-new tag can answer 404 for a few minutes while `sum.golang.org` records
-it; `v0.1.0` was reported that way and now verifies.
+it; retrying after a few minutes verifies normally.
 
 ## Usage
 
@@ -110,8 +110,9 @@ db := sql.OpenDB(connector)
 
 ## Configuration
 
-Both libpq keyword/value DSNs and PostgreSQL-style URLs are accepted.
-Precedence is DSN > service file > environment > `.pgpass`, as in libpq.
+Both libpq keyword/value DSNs and URLs (`postgres://`, `postgresql://`,
+`opengauss://`) are accepted. Precedence is DSN > service file > environment >
+`.pgpass`, as in libpq.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -369,8 +370,9 @@ kernel types, which the catalog probe handles.
   `wal_level=logical`, a free slot and an account with replication rights;
   the change rows keep the output plugin's text in `LogicalChange.Data`.
 - `QuoteIdentifier` and `QuoteLiteral` are exported for callers that build SQL
-  by hand; the first returns a standard double-quoted identifier, because a
-  B-mode database reads that as a string and needs backticks.
+  by hand; `QuoteIdentifier` returns a standard double-quoted identifier, because
+  a B-mode database reads that as a string and needs backticks (or `U&"..."`
+  when the name contains a backtick).
 - `Config.PreparedBinaryResults` opts prepared statements into binary results
   for int2/int4/int8, bytea and uuid; other types and one-shot queries stay
   text, and the decoded Go values match the text path.

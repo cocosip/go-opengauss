@@ -1,6 +1,6 @@
 # Development and compatibility tracker
 
-Baseline: 2026-11-24. Releases: `v0.1.0`, 2026-12-01; `v0.1.1`, 2026-12-01; `v0.1.2`, 2026-12-02; `v0.1.3`, 2026-12-09; `v0.2.0`, 2026-12-15; `v0.3.0`, 2026-12-17. Target module: `github.com/cocosip/go-opengauss`. Target toolchain: Go 1.26.0. Live acceptance covers openGauss 7.0.0 in PG, A and B modes. Remaining gaps are listed under Open items; the [feature matrix](feature-matrix.md) records implementation and the [driver design](driver-design.md) records public contracts.
+Baseline: 2026-11-24. Target module: `github.com/cocosip/go-opengauss` (minimum Go version declared in [go.mod](../go.mod)). See [CHANGELOG.md](../CHANGELOG.md) for release history. Live acceptance covers openGauss 7.0.0 in PG, A and B modes. Remaining gaps are listed under Open items; the [feature matrix](feature-matrix.md) records implementation and the [driver design](driver-design.md) records public contracts.
 
 ## Updating status
 
@@ -15,7 +15,7 @@ Change `[ ]` to `[x]` only when its acceptance conditions are met, and append th
 - **Out of scope:** the streaming replication protocol, fully encrypted databases, the dolphin MySQL-wire listener and oGRAC are not implemented. See [the feature matrix](feature-matrix.md#protocol-and-edition-research-f13).
 - **Known API limits:** `ColumnTypeNullable` stays unknown; `LastInsertId` is unsupported; JSON/UUID and other unmapped values stay text; vectors use text binding with no typed codec.
 
-## v0.3.0 compatibilityMode work (2026-12-16)
+## Compatibility mode work (2026-12-16)
 
 - [x] **Mode declaration and DSN parsing.** `Config.CompatibilityMode` and
   `compatibilityMode` accept `auto` (default), `A`, `B`, `C`, `PG` and `D`;
@@ -46,9 +46,10 @@ Change `[ ]` to `[x]` only when its acceptance conditions are met, and append th
   `TestCompatibilityModeRejectsUnknownServerReport`,
   `TestConnectorRejectsConflictingObservedCompatibilityModes`.
 - [x] **Identifier quoting and COPY failures.** Generated identifiers remain
-  backtick-quoted in B mode and double-quoted in PG/A/C/D; Listener and COPY
-  use the resolved mode. A quoted COPY identifier returns a failed probe
-  instead of silently guessing double quotes. Offline:
+  backtick-quoted in B mode (or `U&"..."` when a B-mode name contains a
+  backtick) and double-quoted in PG/A/C/D; Listener and COPY use the resolved
+  mode. A quoted COPY identifier returns a failed probe instead of silently
+  guessing double quotes. Offline:
   `TestListenerUsesExplicitCompatibilityMode`,
   `TestListenerAutoResolvesAtSessionOpenBeforeSimpleChannel`,
   `TestListenerRejectsServerCompatibilityMismatch`,
@@ -105,7 +106,7 @@ CA path are redacted here.
 
 ## Release checks
 
-- [x] Run builds and unit tests with Go 1.26.0 and `CGO_ENABLED=0`; run the race detector and the cross-builds with Go 1.27.4; run the live suite in 7.0.0 PG, A and B modes.
+- [x] Run builds and unit tests with `CGO_ENABLED=0`, the race detector and cross-builds in CI, and the live suite in 7.0.0 PG, A and B modes.
 - [x] Review direct, transitive and optional dependencies: `go.mod` requires no external module, and the shipped code imports only the standard library and `internal/` packages.
 - [x] Link every published version/feature claim to live evidence, and list the limitations and untested configurations in the README, feature matrix and this tracker.
 - [x] Cover the migration surface: upstream DSNs and `database/sql` calls are exercised by `config_compat_test.go` and `examples_test.go`, and the only renamed helper surface is the `mogdb` driver alias documented in [driver-design.md](driver-design.md#migration-notes-for-unimplemented-settings).

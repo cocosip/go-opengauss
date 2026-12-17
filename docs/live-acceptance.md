@@ -5,7 +5,7 @@ evidence that [development-progress.md](development-progress.md) requires. It
 was executed against the 172.16.2.101 single-node environment in PG, A and B
 modes. That environment runs openGauss 7.0.0 with `ssl=on`,
 `enable_thread_pool=on` and `wal_level=logical`, and needs
-`OPENGAUSS_SSLROOTCERT` for the TLS cases. The 2026-12-17 `v0.3.0` release run
+`OPENGAUSS_SSLROOTCERT` for the TLS cases. The 2026-12-17 live run
 passed 27 of 28 cases per mode database over `sslmode=require` with the server
 CA; only the thread-pool `TestLiveNotifications` case skipped. The Docker
 recipe below is kept for a clean endpoint; TLS is excluded from the container
@@ -34,7 +34,7 @@ live evidence.
 - A Linux host, or Docker Desktop using the Linux engine (WSL2). The image is a
   Linux container; Windows containers will not run it.
 - Room for the image (about 1.8 GB) and a disposable database.
-- Go 1.26 or newer and this checkout.
+- A Go toolchain matching or newer than [go.mod](../go.mod) and this checkout.
 - `gsql` is not required on the host; the commands below run it in the
   container.
 
@@ -185,7 +185,7 @@ it:
 | Field | Example |
 | --- | --- |
 | Date and commit | 2026-12-17, `bebe775` tree |
-| Go and target | Go 1.27.4, windows/amd64, CGO disabled |
+| Go and target | Output of `go version`, `<os>/<arch>`, `CGO_ENABLED=0` |
 | Banner | `SELECT version()` verbatim |
 | Edition and mode | Lite/full and compatibility mode |
 | Authentication | SHA256, MD5, SM3 or GSSAPI |
@@ -217,11 +217,12 @@ docker rm -f opengauss-live
   `TestLiveNotifications`; restore it afterwards. The 2026-12-14 run did this
   and passed the notification cases.
 - **B mode**: the database rejects double-quoted identifiers. COPY and listener
-  helpers write backticks for a name that needs quoting in B mode, while PG,
-  A, C and D use double quotes. `CopyIn` probes `sql_compatibility` only when a
-  name needs quoting; `Listener` resolves auto mode once when its dedicated
-  session opens. `TestLiveQuotedIdentifiers` covers a mixed-case table and a
-  reserved column in PG, A and B mode.
+  helpers write backticks for a name that needs quoting in B mode (or `U&"..."`
+  when the name itself contains a backtick), while PG, A, C and D use double
+  quotes. `CopyIn` probes `sql_compatibility` only when a name needs quoting;
+  `Listener` resolves auto mode once when its dedicated session opens.
+  `TestLiveQuotedIdentifiers` covers a mixed-case table, a table name with an
+  embedded backtick, and a reserved column in PG, A and B mode.
 - **Cross-version**: repeat the run with a 6.0.x image or endpoint and keep the
   two reports separate.
 
