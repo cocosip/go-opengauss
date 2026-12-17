@@ -2191,56 +2191,53 @@ func TestLiveQuotedIdentifiers(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SHOW sql_compatibility").Scan(&compatibility); err != nil {
 		t.Fatalf("SHOW sql_compatibility: %v", err)
 	}
-	quote := func(name string) string {
-		if strings.EqualFold(compatibility, "B") {
-			return "`" + strings.ReplaceAll(name, "`", "``") + "`"
-		}
-		return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-	}
-
-	table := liveTableName("Order")
 	const idColumn = "select"
 	const labelColumn = "MixedLabel"
-	create := "CREATE TABLE " + quote(table) + " (" + quote(idColumn) + " integer, " +
-		quote(labelColumn) + " text)"
-	if _, err := db.ExecContext(ctx, create); err != nil {
-		t.Skipf("cannot create a quoted table: %v", err)
-	}
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cleanupCancel()
-		_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+quote(table))
-	}()
+	for _, table := range []string{liveTableName("Order"), liveTableName("we`ird")} {
+		t.Run(table, func(t *testing.T) {
+			quote := func(name string) string { return quoteIdentifierFor(compatibility, name) }
+			create := "CREATE TABLE " + quote(table) + " (" + quote(idColumn) + " integer, " +
+				quote(labelColumn) + " text)"
+			if _, err := db.ExecContext(ctx, create); err != nil {
+				t.Skipf("cannot create a quoted table: %v", err)
+			}
+			defer func() {
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cleanupCancel()
+				_, _ = db.ExecContext(cleanupCtx, "DROP TABLE IF EXISTS "+quote(table))
+			}()
 
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	copyIn, err := CopyInWithOptions(tx, table, CopyInOptions{Format: CopyFormatCSV}, idColumn, labelColumn)
-	if err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("CopyInWithOptions: %v", err)
-	}
-	if err := copyIn.Exec(int64(1), "quoted"); err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("Exec: %v", err)
-	}
-	if err := copyIn.Close(); err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("Close: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("BeginTx: %v", err)
+			}
+			copyIn, err := CopyInWithOptions(tx, table, CopyInOptions{Format: CopyFormatCSV}, idColumn, labelColumn)
+			if err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("CopyInWithOptions: %v", err)
+			}
+			if err := copyIn.Exec(int64(1), "quoted"); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("Exec: %v", err)
+			}
+			if err := copyIn.Close(); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("Close: %v", err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("Commit: %v", err)
+			}
 
-	var id int64
-	var label string
-	selectSQL := "SELECT " + quote(idColumn) + ", " + quote(labelColumn) + " FROM " + quote(table)
-	if err := db.QueryRowContext(ctx, selectSQL).Scan(&id, &label); err != nil {
-		t.Fatalf("SELECT quoted columns: %v", err)
-	}
-	if id != 1 || label != "quoted" {
-		t.Errorf("row = %d/%q, want 1/quoted", id, label)
+			var id int64
+			var label string
+			selectSQL := "SELECT " + quote(idColumn) + ", " + quote(labelColumn) + " FROM " + quote(table)
+			if err := db.QueryRowContext(ctx, selectSQL).Scan(&id, &label); err != nil {
+				t.Fatalf("SELECT quoted columns: %v", err)
+			}
+			if id != 1 || label != "quoted" {
+				t.Errorf("row = %d/%q, want 1/quoted", id, label)
+			}
+		})
 	}
 }
 

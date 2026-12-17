@@ -172,7 +172,9 @@ names and ordinary `$n` queries skip the probe. `Listener` is a dedicated
 mode-aware session: auto resolves the mode once when that session opens (and
 again after reconnect), before any channel command, so a simple first channel
 still shares that one session-open probe. A quoted identifier uses backticks
-in B mode and standard double quotes in PG, A, C and D modes. When a quoted
+in B mode and standard double quotes in PG, A, C and D modes. A B-mode name
+containing a backtick uses a U&"..." identifier, because B mode's backtick
+syntax cannot escape embedded backticks. When a quoted
 `CopyIn` is the first auto-mode need on an unresolved connection, its probe
 runs on the transaction's pinned session after `BEGIN`; a server-side probe
 failure aborts that transaction. Declare a concrete `compatibilityMode` to
@@ -430,7 +432,8 @@ db := sql.OpenDB(connector)
   the server early.
 - A B (MySQL) database reads `"name"` as a string, not an identifier, so
   `CopyIn` and the listener write simple lower-case names bare and quote names
-  that need quoting with B-mode backticks or PG/A/C/D double quotes. `CopyIn`
+  that need quoting with B-mode backticks (U&"..." when the name contains a
+  backtick) or PG/A/C/D double quotes. `CopyIn`
   probes `sql_compatibility` only for a name that needs quoting; `Listener`
   resolves auto mode once when its dedicated session opens, even if its first
   channel is a simple name.

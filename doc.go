@@ -89,7 +89,9 @@
 // connection has not resolved the mode requires that probe inside its
 // transaction, so a server-side probe failure aborts the transaction; declare
 // a concrete mode to validate before BEGIN. Generated identifiers use
-// backticks in B mode and double quotes in PG, A, C and D.
+// backticks in B mode and double quotes in PG, A, C and D. A B-mode name that
+// contains a backtick is written as a U&"..." identifier because B mode's
+// backtick syntax cannot escape one.
 //
 // Placeholders stay independent: numbered $1, $2, ... are used in every mode
 // and SQL is passed through unchanged. The driver does not rewrite ? or :name,
@@ -224,8 +226,9 @@
 // A table, column or listener channel name that is a simple lower-case
 // identifier is written without quotes, because a B (MySQL) database reads a
 // double-quoted token as a string. A name that needs quoting resolves the
-// compatibility mode: B mode gets backticks and PG, A, C and D keep standard
-// double quotes. Auto CopyIn probes sql_compatibility only when a name needs
+// compatibility mode: B mode gets backticks (or a U&"..." identifier when the
+// name contains a backtick) and PG, A, C and D keep standard double quotes.
+// Auto CopyIn probes sql_compatibility only when a name needs
 // quoting, while auto Listener resolves once when its dedicated session opens;
 // an explicit mode was validated when the connection opened. A failed or
 // unsupported probe is returned instead of guessed.
@@ -279,9 +282,9 @@
 //
 // QuoteIdentifier returns a standard double-quoted identifier and QuoteLiteral
 // an E-string literal. A B-mode database reads a double-quoted identifier as
-// a string, so a caller that targets B mode must use backticks itself; the
-// driver's own CopyIn and Listener helpers select backticks from the resolved
-// compatibility mode.
+// a string, so a caller that targets B mode must use backticks itself (or
+// U&"..." when the name contains a backtick); the driver's own CopyIn and
+// Listener helpers select the form from the resolved compatibility mode.
 //
 // # Binary results
 //

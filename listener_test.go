@@ -186,6 +186,29 @@ func TestListenerCommandsQuoteNamesInBMode(t *testing.T) {
 	}
 }
 
+func TestListenerCommandsQuoteBacktickChannelInBMode(t *testing.T) {
+	const channel = "odd`name"
+	server := newFakeServer(t, func(s *fakeSession) {
+		s.compat = "B"
+		s.completeStartup(nil)
+		s.expectQuery("LISTEN U&\"odd`name\"")
+		s.expectQuery("UNLISTEN U&\"odd`name\"")
+		s.expectQuery("NOTIFY U&\"odd`name\", E'hi'")
+		s.expectType(proto.MsgTerminate)
+	})
+
+	listener := newTestListener(t, testDSN(server, ""), nil)
+	if err := listener.Listen(channel); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	if err := listener.Unlisten(channel); err != nil {
+		t.Fatalf("Unlisten: %v", err)
+	}
+	if err := listener.Notify(channel, "hi"); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+}
+
 func TestListenerReconnectsAndRegistersChannelsAgain(t *testing.T) {
 	var connections atomic.Int32
 	server := newFakeServer(t, func(s *fakeSession) {

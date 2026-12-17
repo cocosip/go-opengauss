@@ -145,15 +145,41 @@ func copyInSQLWithMode(mode, table string, columns []string, options CopyInOptio
 // quoteIdentifierFor renders name for a session whose sql_compatibility is
 // mode. A simple lower-case name is unquoted in every mode. A name that needs
 // quoting uses backticks in B mode and the standard double quotes otherwise,
-// because B mode reads a double-quoted token as a string literal.
+// because B mode reads a double-quoted token as a string literal. B mode's
+// backtick syntax cannot escape an embedded backtick, so such a name uses the
+// U&"..." identifier form, which every mode scans as an identifier.
 func quoteIdentifierFor(mode, name string) string {
 	if isSimpleIdentifier(name) {
 		return name
 	}
 	if strings.EqualFold(mode, "B") {
-		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+		if strings.Contains(name, "`") {
+			return quoteUnicodeIdentifier(name)
+		}
+		return "`" + name + "`"
 	}
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// quoteUnicodeIdentifier renders name as a U&"..." identifier. A backslash in
+// a U& identifier starts a Unicode escape, so it is doubled, and an embedded
+// double quote is doubled as in a standard quoted identifier.
+func quoteUnicodeIdentifier(name string) string {
+	var b strings.Builder
+	b.Grow(len(name) + 5)
+	b.WriteString(`U&"`)
+	for i := 0; i < len(name); i++ {
+		switch name[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`""`)
+		default:
+			b.WriteByte(name[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // QuoteIdentifier returns name as a standard double-quoted SQL identifier,

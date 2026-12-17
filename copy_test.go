@@ -100,7 +100,11 @@ func TestCopyInSQLIdentifierModes(t *testing.T) {
 		{mode: "B", table: "logs", columns: []string{"id"},
 			want: `COPY logs (id) FROM STDIN`},
 		{mode: "B", table: "we`ird",
-			want: "COPY `we``ird` FROM STDIN"},
+			want: "COPY U&\"we`ird\" FROM STDIN"},
+		{mode: "B", table: "logs", columns: []string{"we`ird"},
+			want: "COPY logs (U&\"we`ird\") FROM STDIN"},
+		{mode: "B", table: "a`b\"c\\d",
+			want: "COPY U&\"a`b\"\"c\\\\d\" FROM STDIN"},
 	}
 	for _, tc := range tests {
 		if got := copyInSQLWithMode(tc.mode, tc.table, tc.columns, CopyInOptions{}); got != tc.want {
