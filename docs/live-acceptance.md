@@ -2,15 +2,16 @@
 
 This runbook provisions a disposable openGauss endpoint and records the live
 evidence that [development-progress.md](development-progress.md) requires. It
-was executed for `v0.1.0` on 2026-12-01 against openGauss 7.0.0 B- and A-mode
-databases, and again on 2026-12-14 against the 172.16.2.101 single-node
-environment in PG, A and B modes over TLS `verify-full`. That environment has
-`ssl=on`, `enable_thread_pool=on` and `wal_level=logical`, and needs
-`OPENGAUSS_SSLROOTCERT` for the TLS cases. The Docker recipe below is kept for a
-clean endpoint; TLS is excluded from the container recipe unless certificates
-are provisioned with it. The commands follow the official 7.0 container guide
-and must be adjusted to the build you actually run. Anything not observed on a
-real server stays unchecked in the tracker.
+was executed against the 172.16.2.101 single-node environment in PG, A and B
+modes. That environment runs openGauss 7.0.0 with `ssl=on`,
+`enable_thread_pool=on` and `wal_level=logical`, and needs
+`OPENGAUSS_SSLROOTCERT` for the TLS cases. The 2026-12-17 `v0.3.0` release run
+passed 27 of 28 cases per mode database over `sslmode=require` with the server
+CA; only the thread-pool `TestLiveNotifications` case skipped. The Docker
+recipe below is kept for a clean endpoint; TLS is excluded from the container
+recipe unless certificates are provisioned with it. The commands follow the
+official 7.0 container guide and must be adjusted to the build you actually
+run. Anything not observed on a real server stays unchecked in the tracker.
 
 ## Minimum acceptance
 
@@ -102,7 +103,7 @@ record the actual value and the server banner instead of assuming them.
 
 ## 4. Run the live suite
 
-PowerShell with TLS (the 2026-12-14 shape):
+PowerShell with TLS:
 
 ```powershell
 $env:OPENGAUSS_DSN = 'host=172.16.2.101 port=5432 user=ogadmin password=... dbname=appdb sslmode=verify-full sslrootcert=C:/path/to/ca.crt connect_timeout=10'
@@ -127,6 +128,10 @@ run used `appdb`, `appdb_a` and `appdb_b`. Then run the full suite:
 go test -run '^TestLive' -v .
 ```
 
+The 2026-12-17 release run used `sslmode=require` with
+`OPENGAUSS_SSLROOTCERT` set and an explicit `compatibilityMode` matching each
+database (`PG`, `A`, `B`).
+
 `TestLiveMultiVectorSearch` skips itself when the server lacks the vector type,
 and `TestLiveCopyOut` skips when the account cannot create a table. The same
 suite includes `TestLiveCopyBinaryIn`, which round-trips binary COPY input, and
@@ -149,28 +154,15 @@ account lacks replication rights or the build lacks `mppdb_decoding`.
 `TestLiveArrays` round-trips `bigint[]` and `text[]` parameters (quoting, a
 NULL array, a NULL element through `GenericArray` and an empty array), and
 `TestLiveByteaParameter` writes a raw `[]byte` to a `bytea` column, reads it
-back and checks the hex text a `[]byte` leaves in a `text` column. All three
-passed on 2026-12-02 against openGauss 7.0.0 build 2397a86f in B mode with the
-Dolphin plugin and `enable_thread_pool=off`; that run found the quoted-empty
-array element bug fixed in the array parser.
+back and checks the hex text a `[]byte` leaves in a `text` column.
 
-The 2026-12-09 run used a B-mode, Dolphin-enabled 7.0.0 server
-(`sql_compatibility=B`, `enable_thread_pool=off`, schema `risdb`) with
-`sslmode=disable` over a site-to-site tunnel, so the DSN pointed at a local
-forward of the native port and the TLS column stays deferred. That server asks
-for MD5 (`password_encryption_type=1`), which gave request 5 its first live
-run, and all eighteen cases passed, including arrays, a raw `[]byte` bytea
-round trip and runtime parameters. B mode still refuses `ON CONFLICT` with
-SQLSTATE 0A000, which the test records as a skip rather than a pass.
+## 5. TLS verification
 
-## 5. TLS verification (deferred)
-
-TLS was resumed on 2026-12-14. `TestLiveTLS` runs with `OPENGAUSS_SSLROOTCERT`
-set to the server CA PEM and covers `sslmode=require`, `verify-full` against
-that CA, a `RegisterTLSConfig` policy, an unrelated-root-pool failure and a
-mismatched host name (the last one dials the real address through a custom
-dialer while claiming a name the certificate does not cover). To provision a
-new endpoint:
+`TestLiveTLS` runs with `OPENGAUSS_SSLROOTCERT` set to the server CA PEM and
+covers `sslmode=require`, `verify-full` against that CA, a `RegisterTLSConfig`
+policy, an unrelated-root-pool failure and a mismatched host name (the last
+one dials the real address through a custom dialer while claiming a name the
+certificate does not cover). To provision a new endpoint:
 
 1. Copy the CA that signed the server certificate to the client. On the
    172.16.2.101 host it is `/opt/opengauss/data/single_node/ca.crt`; the server
@@ -185,16 +177,6 @@ an encrypted `sslkey` unlocked by `sslpassword`. A mutually authenticated
 client-certificate exchange remains open because the test server does not
 request a client certificate.
 
-The 2026-12-15 feature run added `TestLiveQuotedIdentifiers` (a mixed-case
-table and reserved column in PG, A and B), `TestLiveNoticeHandler`,
-`TestLivePreparedBinaryResults` (int2/int4/int8/bytea/uuid plus a text column),
-`TestLiveHstore` (hstore is installed in all three databases),
-`TestLiveNullTime`, `TestLiveCapabilities` and the helper-based
-`TestLiveLogicalDecoding`. In each of `appdb`, `appdb_a` and `appdb_b` the
-suite had 28 `TestLive*` cases: 27 passed
-and only `TestLiveNotifications` skipped because the server has the thread pool
-enabled.
-
 ## 6. Record the result
 
 Append one row per server build to the tracker, with enough detail to reproduce
@@ -202,8 +184,8 @@ it:
 
 | Field | Example |
 | --- | --- |
-| Date and commit | 2026-12-14, working tree after `fdf9dd7` |
-| Go and target | Go 1.26.0, linux/amd64, CGO disabled |
+| Date and commit | 2026-12-17, `bebe775` tree |
+| Go and target | Go 1.27.4, windows/amd64, CGO disabled |
 | Banner | `SELECT version()` verbatim |
 | Edition and mode | Lite/full and compatibility mode |
 | Authentication | SHA256, MD5, SM3 or GSSAPI |

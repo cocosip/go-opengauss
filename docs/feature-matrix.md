@@ -1,6 +1,6 @@
 # Server and driver feature matrix
 
-Reviewed on 2026-12-14. A server release note dates a database feature. A driver tag dates a client implementation. A project feature ID identifies work on the new module. Eight 7.0.0 runs were recorded (B mode on 2026-11-27, 2026-12-01, 2026-12-02, 2026-12-09 and 2026-12-14, A mode on 2026-12-01 and 2026-12-14, PG mode on 2026-12-14; see the tracker); no other server/feature pair below has passed live acceptance in this repository. Releases are `v0.1.0`, `v0.1.1`, `v0.1.2` and `v0.1.3`. See the [design](driver-design.md) and [development tracker](development-progress.md).
+Reviewed on 2026-12-17. A server release note dates a database feature. A driver tag dates a client implementation. A project feature ID identifies work on the new module. Live 7.0.0 runs through 2026-12-17 cover PG, A and B modes (see the tracker; the 2026-12-17 full suite ran in all three databases); no other server/feature pair below has passed live acceptance in this repository. Releases are `v0.1.0`, `v0.1.1`, `v0.1.2`, `v0.1.3`, `v0.2.0` and `v0.3.0`. See the [design](driver-design.md) and [development tracker](development-progress.md).
 
 ## Upstream Go history
 
@@ -50,168 +50,34 @@ The table lists changes relevant to clients. It does not infer support on every 
 
 | ID | Capability | Upstream evidence | New driver work and limits |
 | --- | --- | --- | --- |
-| F01 | Connector, DSN and TLS | config.go, connector.go, ssl.go, pgpassfile and pgservicefile. The active TLS configuration defaults to prefer. | TCP and Unix-domain socket dialing (`host` starting with `/`), URL and keyword DSNs, service/passfile handling, TLS modes, inline certificates, encrypted private keys and custom TLS config. Verify precedence and errors. Startup `application_name`/`fallback_application_name`/`PGAPPNAME` and `options`/`PGOPTIONS` are sent in the startup packet; `sslinline` and `sslpassword` are supported, `RegisterTLSConfig` supplies a programmatic TLS config by name, and `NewConnectorWithDialer` accepts a custom dialer. A DSN without `user` defaults to the OS user name, and on Unix a private key file readable by group or others is rejected, both as in libpq; `NewConnectorFromConfig` still requires an explicit `User`. A key that is not a connection setting becomes a startup runtime parameter, as in the upstream driver's `RuntimeParams`, so `TimeZone` and `search_path` survive a migration; the libpq connection keywords the server cannot accept are rejected locally. The runtime parameter path is live-tested by `TestLiveRuntimeParameters` (2026-12-02, 7.0.0 B mode). TLS live work and live evidence are deferred, and the next test environment excludes TLS. |
+| F01 | Connector, DSN and TLS | config.go, connector.go, ssl.go, pgpassfile and pgservicefile. The active TLS configuration defaults to prefer. | TCP and Unix-domain socket dialing (`host` starting with `/`), URL and keyword DSNs, service/passfile handling, TLS modes, inline certificates, encrypted private keys and custom TLS config. Verify precedence and errors. Startup `application_name`/`fallback_application_name`/`PGAPPNAME` and `options`/`PGOPTIONS` are sent in the startup packet; `sslinline` and `sslpassword` are supported, `RegisterTLSConfig` supplies a programmatic TLS config by name, and `NewConnectorWithDialer` accepts a custom dialer. A DSN without `user` defaults to the OS user name, and on Unix a private key file readable by group or others is rejected, both as in libpq; `NewConnectorFromConfig` still requires an explicit `User`. A key that is not a connection setting becomes a startup runtime parameter, as in the upstream driver's `RuntimeParams`, so `TimeZone` and `search_path` survive a migration; the libpq connection keywords the server cannot accept are rejected locally. The runtime parameter path is live-tested by `TestLiveRuntimeParameters` (2026-12-02, 7.0.0 B mode). TLS live evidence covers `sslmode=require`, `verify-full`, inline PEM material and an encrypted `sslkey`; a mutually authenticated client-certificate exchange remains unmeasured. |
 | F02 | Startup and authentication | conn.go handles 0/3/5/7/8/10/11/13. The 6.0 and 7.0 headers also define request 12. The 7.0 C client handles it under ENABLE_LITE_MODE. | Implement supported exchanges in Go: cleartext, MD5, SHA256 (stored plain/md5/sha256), MD5-SHA256 and SM3 are implemented offline; the SM3 hash lives in `internal/auth`. GSSAPI requests 7/8 frame a context from a provider registered with `RegisterGSSProvider` and the module ships none; SSPI 9 and Lite 12 stay rejected. Test stored-password variants, GSS with real Kerberos (a KDC is needed), unknown methods and edition-specific startup. MD5 (request 5) is live-tested: the 2026-12-09 server reports `password_encryption_type=1` and asks for MD5. No live server has exercised MD5-SHA256, SM3 or GSS. [6.0 header](https://raw.gitcode.com/opengauss/openGauss-server/raw/6.0.0/src/include/libpq/pqcomm.h), [7.0 header](https://raw.gitcode.com/opengauss/openGauss-server/raw/7.0.0/src/include/libpq/pqcomm.h), [authentication](https://raw.gitcode.com/opengauss/openGauss-server/raw/7.0.0/src/common/interfaces/libpq/fe-auth.cpp), [startup](https://raw.gitcode.com/opengauss/openGauss-server/raw/7.0.0/src/common/interfaces/libpq/fe-connect.cpp) |
 | F03 | Capability discovery | conn.go sends a fixed startup version and processes ParameterStatus. | `DetectServerVersion` parses the `SELECT version()` banner once per physical session into a product plus major, minor and patch, because openGauss keeps a PostgreSQL-compatible `server_version`; a missing component, a release suffix and an unknown product are recorded as observed, and the probe is refused inside a transaction. `DetectVectorTypes` resolves the `vector`, `halfvec` and `sparsevec` OIDs from `pg_catalog.pg_type` and caches their names per physical connection, so a 6.x dataVec build is named too; `vector_types=auto` runs that probe once at connect time, while `off` is the default. `DetectCapabilities` records available/unavailable/unknown with evidence for version, hstore, vector types, logical decoding, LISTEN/NOTIFY and COPY progress; the report is cached per physical connection, restricted catalogs leave a state unknown, and a second release in one process is covered offline by two scripted peers. Still open: live runs against a second release (5.x/6.x) and more capability entries as the need is measured. |
-| F04 | Queries, results and transactions | conn.go, conn_go18.go, rows.go and the official Go guide | Cover DDL, repeated prepared inserts, updates, scalar functions, row iteration, JSONB, transactions, multiple results, RowsAffected and RETURNING. LastInsertId is unsupported upstream. Scalar SELECT does not establish OUT/INOUT or cursor support. Multiple result sets are implemented for parameterless simple queries. The official Go examples are reproduced offline and `TestLiveOfficialExamples` passed on the recorded 7.0.0 run; JSONB stays text. Transactions with explicit isolation and read-only options are covered live in A and B modes; the command-tag counts and LastInsertId's explicit error are covered offline. [Official examples](https://docs.opengauss.org/zh/docs/7.0.0/developer_guide/example_common_operations_go.html) |
-| F05 | Types and metadata | oid/types.go, rows.go, encode.go, array.go, uuid.go and hstore | Extend dynamic OID handling. Test B-mode booleans, negative numeric scale, arrays, NULL, BLOB/bytea, UUID, JSON/JSONB, timezone, column names and typmods. Declared lengths (including nvarchar2 and character-semantic lengths) and numeric precision/scale are reported from the typmod. Arrays, UUID, JSONB, enums, domains and vectors keep the server text, while the named types and the array and vector families report their name through `DatabaseTypeName`; the B-mode raw/blob OIDs are named but stay text. `Array` binds and scans arrays explicitly; a bare value stays text. The offline suite covers B-mode booleans, negative scale, arrays (including NULL elements, quoting, nested encoding and the multidimension refusal), UUID, JSONB, BLOB/bytea, timezones, NULL and unknown OIDs, and `TestLiveTypes` runs the whole matrix on 7.0.0 B-mode and A-mode databases, including B mode's `decimal(10,0)` and `timestamptz` rules for the bare spellings and A mode's empty-string-is-NULL and date-as-timestamp rules. `TestLiveArrays` round-trips `bigint[]` and `text[]` parameters (quoting, a NULL array, a NULL element through `GenericArray` and an empty array) and `TestLiveByteaParameter` writes a raw `[]byte` to `bytea`; both passed on 2026-12-02 against 7.0.0 build 2397a86f in B mode. |
+| F04 | Queries, results and transactions | conn.go, conn_go18.go, rows.go and the official Go guide | Cover DDL, repeated prepared inserts, updates, scalar functions, row iteration, JSONB, transactions, multiple results, RowsAffected and RETURNING. LastInsertId is unsupported upstream. Scalar SELECT does not establish OUT/INOUT or cursor support. Multiple result sets are implemented for parameterless simple queries. The official Go examples are reproduced offline and `TestLiveOfficialExamples` passed on the recorded 7.0.0 run; JSONB stays text. Transactions with explicit isolation and read-only options are covered live in PG, A and B modes; the command-tag counts and LastInsertId's explicit error are covered offline. [Official examples](https://docs.opengauss.org/zh/docs/7.0.0/developer_guide/example_common_operations_go.html) |
+| F05 | Types and metadata | oid/types.go, rows.go, encode.go, array.go, uuid.go and hstore | Extend dynamic OID handling. Test B-mode booleans, negative numeric scale, arrays, NULL, BLOB/bytea, UUID, JSON/JSONB, timezone, column names and typmods. Declared lengths (including nvarchar2 and character-semantic lengths) and numeric precision/scale are reported from the typmod. Arrays, UUID, JSONB, enums, domains and vectors keep the server text, while the named types and the array and vector families report their name through `DatabaseTypeName`; the B-mode raw/blob OIDs are named but stay text. `Array` binds and scans arrays explicitly; a bare value stays text. The offline suite covers B-mode booleans, negative scale, arrays (including NULL elements, quoting, nested encoding and the multidimension refusal), UUID, JSONB, BLOB/bytea, timezones, NULL and unknown OIDs, and `TestLiveTypes` runs the whole matrix on 7.0.0 PG, A and B databases, including B mode's `decimal(10,0)` and `timestamptz` rules for the bare spellings and A mode's empty-string-is-NULL and date-as-timestamp rules. `TestLiveArrays` round-trips `bigint[]` and `text[]` parameters (quoting, a NULL array, a NULL element through `GenericArray` and an empty array) and `TestLiveByteaParameter` writes a raw `[]byte` to `bytea`; both passed on 2026-12-02 against 7.0.0 build 2397a86f in B mode. |
 | F06 | Context, errors and reuse | conn_go18.go and error.go, SQLState in v1.0.4 | Preserve SQLSTATE and cancellation. Test safe pool return and unknown commit outcomes without duplicate writes. Session reuse is gated by `driver.Validator`, and a canceled transaction rolls back and keeps the session. A live `pg_sleep` cancellation reports the deadline; when the server does not acknowledge inside the grace period the pinned session is discarded and the pool opens a fresh one. |
 | F07 | Multi-host HA | config.go handles prefer-standby like any. conn_validate.go checks transaction_read_only and pg_is_in_recovery(). The README flags read-only limitations. | Implement standby preference, strict roles, overall deadlines and failover. Test primary-first ordering and fallback when only a primary is available. |
 | F08 | Text COPY input and progress | copy.go and CopyData support text FROM STDIN. | Test stream completion, cancellation and constraints. 7.0 reports FILE/PIPE and limits bytes_total to FROM FILE. STDIN progress can report processed bytes/rows with unknown total. [Progress view](https://docs.opengauss.org/zh/docs/7.0.0/database_reference/pg_stat_progress_copy.html) |
-| F09 | Notices and notifications | notice.go and notify.go predate the 7.0 LTS server announcement. | Test NOTICE separately. Test LISTEN/NOTIFY between sessions after commit, rollback, UNLISTEN, reconnect, and thread-pool restrictions. [LISTEN](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/listen.html), [NOTIFY](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/notify.html) |
+| F09 | Notices and notifications | notice.go and notify.go predate the 7.0 LTS server announcement. | Implemented: `Config.NoticeHandler` delivers NOTICE/WARNING on pooled connections and `Listener.SetNoticeHandler` on the dedicated session. `TestLiveNoticeHandler` passed; notifications passed live with the thread pool off and skip with `enable_thread_pool=on` because LISTEN returns SQLSTATE 0A000. [LISTEN](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/listen.html), [NOTIFY](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/notify.html) |
 | F10 | Vector types and SQL | dataVec extension in 6.0.0-RC1, official DataVec from 6.0.3, kernel integration in 7.0.0-RC1 | New type-aware binding and scans, dynamic OIDs, missing extension, dimensions, NULL and nearest-neighbor ordering. | Implemented: the 7.x `vector`/`halfvec`/`sparsevec` OIDs are named so a column reports its type, text is the binding and reading form, and NULL, a wrong width and `<->` ordering are covered live. `DetectVectorTypes` resolves the OIDs from `pg_catalog.pg_type` for a 6.x dataVec build, and `vector_types=auto` runs it at connect time. Open: a non-text codec and scan-setting timing. |
 | F11 | Concurrent vector queries | v7.0.0 parallel.go accepts a DSN and returns nested slices. | Add context, pool reuse, bounded concurrency and per-input errors. Keep scan settings on the query session. Document signature changes. [Official RC3 Go vector guide](https://github.com/opengauss-mirror/docs/blob/7.0.0-RC3/docs/zh/datavec/integration_go.md) |
-| F12 | New SQL features | RC3 JSONB path functions and LTS identity/conflict syntax | Use ordinary parameterized SQL. Verify values, returned metadata and errors against older servers. Live on 7.0.0: JSONB path functions passed in A and B modes, identity with `RETURNING` passed in B mode; `ON CONFLICT` is rejected in B_FORMAT with SQLSTATE 0A000, so it remains open for the PG/C/D modes. |
+| F12 | New SQL features | RC3 JSONB path functions and LTS identity/conflict syntax | Use ordinary parameterized SQL. Verify values, returned metadata and errors against older servers. Live on 7.0.0: JSONB path functions passed in PG, A and B modes, identity with `RETURNING` passed in PG and B; `ON CONFLICT` passed in PG and is rejected in B_FORMAT with SQLSTATE 0A000; C/D remain unmeasured. |
 | F13 | Separate protocols and editions | Fully encrypted databases, logical replication, MySQL listeners and oGRAC | Research recorded. The SQL logical decoding path now has helpers (`CreateLogicalSlot`, `DropLogicalSlot`, `ReadLogicalChanges`, `PeekLogicalChanges`) and a live test; the streaming replication protocol, fully encrypted databases, MySQL listener and oGRAC remain out of scope. |
 | F14 | COPY output and binary streams | Text `COPY ... TO STDOUT` is now read through `QueryContext`; upstream copy.go rejects CopyOutResponse and binary CopyInResponse. | Implemented: text, CSV and binary output streaming with `column1..N`, NULL and escape decoding, binary fields as raw `[]byte`, cancel-based early stop, `ENCODING` limited to the UTF-8/SQL_ASCII text the driver exchanges, `FORCE_QUOTE` accepted on output, and the per-column `FORCE_NOT_NULL`/`FORCE_NULL` forms refused with an explanation; text, CSV and binary input through `CopyIn` and `CopyInWithOptions`, with the statement's own `HEADER`, `DELIMITER`, `QUOTE`, `ESCAPE` and `NULL` parsed back from its SQL. In binary input every field is the raw value (`[]byte` or `string`) because the protocol carries no type OIDs; a text/CSV option with binary is refused. [COPY](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/copy.html) |
-| F15 | Encoding and database modes | The startup packet requests `client_encoding=UTF8`; every ParameterStatus is stored, and a session reporting any other encoding than UTF8 or SQL_ASCII is rejected. 7.0 lists A, B, C, PG, D and requires dolphin for B. | Implemented: UTF-8 client contract enforced at startup and at runtime, SQL_ASCII byte passthrough, non-ASCII and raw-bytea round trips. Open: live databases with a different server encoding, the C, PG and D modes; A and B (with dolphin) passed live on 7.0.0. [CREATE DATABASE](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/create_database.html) |
+| F15 | Encoding and database modes | The startup packet requests `client_encoding=UTF8`; every ParameterStatus is stored, and a session reporting any other encoding than UTF8 or SQL_ASCII is rejected. 7.0 lists A, B, C, PG and D; some MySQL syntax requires the dolphin plugin. | Implemented: UTF-8 client contract enforced at startup and at runtime, SQL_ASCII byte passthrough, non-ASCII and raw-bytea round trips. Open: live databases with a different server encoding and the C and D modes; PG, A and B passed live on 7.0.0. [CREATE DATABASE](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/create_database.html) |
 | F16 | Pure Go implementation | The reference root and optional Kerberos modules build with cgo disabled. Windows Kerberos still invokes SSPI in that reference. | Require pure Go for core, optional features and dependencies. Replace the native authentication path. Build and audit every shipped module. |
 
-## 2026-12-14 live update
+## Live validation
 
-The 172.16.2.101 environment runs a single-node openGauss 7.0.0 build
-2397a86f with `ssl=on`, `enable_thread_pool=on` and `wal_level=logical`, and
-provides `appdb` (PG), `appdb_a` (A) and `appdb_b` (B). This run supersedes the
-earlier TLS deferral and advances these rows:
-
-- **F01 TLS:** `TestLiveTLS` passed with `sslmode=require`, `verify-full`
-  against the server CA, a `RegisterTLSConfig` policy, an unrelated-root-pool
-  failure and a mismatched-host-name failure. The remaining live gaps are a
-  client-certificate pair, inline PEM material from real files and an encrypted
-  `sslkey`/`sslpassword`, because the server does not require a client
-  certificate.
-- **F04, F05, F12, F15 PG mode:** the full live suite passed in `appdb`,
-  including identity and `ON CONFLICT` in `TestLiveModernSQL` (B mode still
-  rejects `ON CONFLICT` with SQLSTATE 0A000), so the PG compatibility mode is
-  now measured alongside A and B.
-- **F05 negative scale and time with time zone:** A mode declares
-  `numeric(10,-2)` and `ColumnTypes` reports precision 10 and scale -2;
-  `timetz` stays the server text in all three modes.
-- **F09 thread pool:** with `enable_thread_pool=on` the server rejects `LISTEN`
-  with `LISTEN is not supported in thread pool mode` (SQLSTATE 0A000), so
-  `TestLiveNotifications` records a skip. The run then set
-  `enable_thread_pool=off`, restarted, passed the notification cases and
-  restored the setting, so both states are now measured on this build.
-- **F13 logical decoding:** `TestLiveLogicalDecoding` created an
-  `mppdb_decoding` slot, read the committed INSERT change and dropped the slot
-  through the SQL function interface. A polling helper remains future work.
-- **F14 COPY progress and B-mode identifiers:** `TestLiveCopyProgress` sees an
-  open `COPY ... FROM STDIN` in `pg_stat_progress_copy` by relation OID. The
-  driver now leaves simple lower-case identifiers unquoted, because B mode
-  reads `"name"` as a string and rejected `COPY "table"`/`LISTEN "channel"`;
-  reserved or mixed-case names keep double quotes. The 2026-12-15 update adds
-  a compatibility probe and backticks for B mode.
-
-## 2026-12-15 feature update
-
-- **B-mode quoted identifiers:** `CopyIn`/`CopyInWithOptions` and `Listener`
-  now probe `SHOW sql_compatibility` only when a table, column or channel name
-  needs quoting. B mode gets backticks and PG/A mode keeps double quotes;
-  simple lower-case names still skip the probe. Covered by
-  `TestCopyInSQLIdentifierModes`, `TestListenerCommandsQuoteNamesInBMode` and
-  `TestLiveQuotedIdentifiers` (PG, A, B).
-- **Pooled NOTICE handler:** `Config.NoticeHandler` delivers NOTICE and WARNING
-  messages on pooled connections (nil discards). Covered offline by
-  `TestConnectionNoticeHandler` and live by `TestLiveNoticeHandler`.
-- **Logical replication helper:** `CreateLogicalSlot`, `DropLogicalSlot`,
-  `ReadLogicalChanges` and `PeekLogicalChanges` wrap the SQL decoding
-  functions; `TestLiveLogicalDecoding` exercises create, peek, read and drop.
-- **Quote helpers:** `QuoteIdentifier` and `QuoteLiteral` are exported for
-  callers building SQL by hand.
-- **Prepared binary results:** `Config.PreparedBinaryResults` requests the
-  binary result format for int2/int4/int8, bytea and uuid on prepared
-  statements; other types and one-shot queries stay text. Covered by
-  `TestDecodeBinary`, `TestStmtResultFormats` and
-  `TestLivePreparedBinaryResults` (PG, A, B).
-- **hstore and NullTime:** the `hstore` subpackage provides `Hstore` for the
-  hstore text form, and `NullTime` wraps nullable date/timestamp values.
-  `TestLiveHstore` passed in PG, A and B (the extension is installed in all
-  three databases); `TestLiveNullTime` passed in PG, A and B.
-- **Timestamp helpers:** `EnableInfinityTs` maps infinity text on decode and
-  encode, and `FormatTimestamp`/`ParseTimestamp` expose the server timestamp
-  format (including a numeric offset and BC). Covered by
-  `TestTimestampFormatAndParse` and the internal infinity decoder test.
-- **TLS inline material:** `TestLiveTLS` now also connects with inline PEM
-  root/certificate/key material and an encrypted key unlocked by
-  `sslpassword`, and rejects a wrong password. The server does not request a
-  client certificate, so mutual authentication is not exercised.
-- **Logger:** `Config.Logger *slog.Logger` records connection lifecycle,
-  prepare, query and command events; nil is silent, and passwords, DSN text
-  and SQL text are not logged. Covered by
-  `TestLoggerRecordsLifecycleWithoutSecrets` and `TestLoggerLevelFiltersDebug`.
-- **Capability discovery:** `DetectCapabilities` reports version, hstore,
-  vector types, logical decoding, LISTEN/NOTIFY and COPY progress as
-  available/unavailable/unknown with evidence; the report is cached per
-  physical connection, permission errors become unknown, and a transaction or
-  open COPY stream is refused. Covered by the offline capability tests
-  (including two fake releases in one process) and `TestLiveCapabilities`.
-
-## 2026-12-16 compatibilityMode update
-
-- **Mode declaration:** `Config.CompatibilityMode` and
-  `compatibilityMode=auto|A|B|C|PG|D` (with `compatibility_mode` also accepted)
-  are implemented. Values are case-insensitive and never
-  enter the startup packet; invalid or conflicting declarations fail locally.
-  Covered by `TestCompatibilityModeFromDSN`,
-  `TestCompatibilityModeConfigCanonicalizesAndDefaults`,
-  `TestCompatibilityModeRejectsInvalidAndConflictingDeclarations`,
-  `TestCompatibilityModeDuplicateKeywordValues`,
-  `TestCompatibilityModeServiceFileAliasPrecedence`,
-  `TestCompatibilityModeRejectsServiceFileAliasConflict` and
-  `TestCompatibilityModeIsNotSentInStartupPacket`.
-- **Server validation and pinning:** an explicit mode is checked once when a
-  physical connection opens; `auto` caches it per physical connection, lazily
-  for quoted COPY and at dedicated-session open for Listener. Mismatches,
-  empty/unknown/`auto` server reports, and conflicting modes across one
-  connector are errors. Probe completion is drained before caching or pinning,
-  so a dropped session, context cancellation or unusable result cannot yield a
-  successful `Connect` or a pinned mode. The per-connection cache and pin are
-  covered
-  by `TestCompatibilityModeAutoProbesOncePerConnection`,
-  `TestCompatibilityModeExplicitDeclarationMatchesServer`,
-  `TestCompatibilityModeExplicitDeclarationRejectsServerMismatch`,
-  `TestCompatibilityModeRejectsIncompleteProbeBeforePinning`,
-  `TestExplicitCompatibilityModeConnectHonorsCancellation`,
-  `TestCompatibilityModeRejectsEmptyOrNonTextServerReports`,
-  `TestCompatibilityModeRejectsUnknownServerReport` and
-  `TestConnectorRejectsConflictingObservedCompatibilityModes`.
-- **Generated identifiers and COPY failures:** `CopyIn`, `CopyInWithOptions`
-  and `Listener` use the resolved mode (B backticks, PG/A/C/D double quotes).
-  A quoted COPY name no longer falls back to double quotes when the probe
-  fails; the probe error is returned. Covered by
-  `TestListenerUsesExplicitCompatibilityMode`,
-  `TestListenerRejectsServerCompatibilityMismatch` and
-  `TestCopyInQuotedNamesDoNotGuessCompatibilityMode`. `CopyIn` of simple
-  lower-case names and ordinary parameterized `$n` queries skip the probe
-  (`TestAutoModeSimpleCopyInSkipsCompatibilityProbe`,
-  `TestAutoModeParameterizedQuerySkipsCompatibilityProbe`,
-  `TestAutoModeSimpleQuerySkipsCompatibilityProbe`), while the dedicated
-  `Listener` session resolves auto mode once at open before even a simple
-  first channel (`TestListenerAutoResolvesAtSessionOpenBeforeSimpleChannel`).
-  COPY reuses the
-  connection's explicit validation or auto cache without a second probe,
-  covered by `TestCopyInReusesConnectionCompatibilityCache` and
-  `TestCopyInAutoModeCachesAfterFirstProbe`. Under `auto`, a quoted COPY that
-  resolves the mode for the first time probes on its transaction's pinned
-  session after `BEGIN`; a server-side probe failure aborts that transaction.
-  An explicit mode is validated before any transaction and avoids this probe.
-  The internal COPY request uses a private context marker; an aborted
-  transaction still sends `SHOW sql_compatibility` to the server and preserves
-  SQLSTATE `25P02` (`TestCopyInPreservesAbortedTransactionErrorAfterCachingMode`);
-  a caller's own SHOW is never intercepted
-  (`TestCallerCompatibilityQueryIsNotIntercepted`).
-- **Placeholders unchanged:** `$n` remains canonical in every mode and the
-  driver does not rewrite `?` or `:name`. `compatibilityMode` never selects a
-  placeholder syntax or changes the wire protocol.
-- **Live run:** on 2026-12-16 against openGauss 7.0.0 build 2397a86f at
-  `172.16.2.101:5432` over TLS `sslmode=require`, `TestLiveCompatibilityMode`
-  and `TestLiveQuotedIdentifiers` passed in each of `appdb` (PG), `appdb_a`
-  (A) and `appdb_b` (B) as the database owner. This server has no C or D
-  database, so those declarations remain offline-only; 5.x/6.x remain
-  unmeasured. The full `TestLive` suite also passed in all three databases as
-  `ogadmin` over `sslmode=require`; each run had two environment skips:
-  `TestLiveNotifications` (LISTEN is rejected in thread-pool mode) and
-  `TestLiveTLS` (`OPENGAUSS_SSLROOTCERT` was not supplied).
+On 2026-12-17 the full 28-case suite ran in `appdb` (PG), `appdb_a` (A) and
+`appdb_b` (B) against openGauss 7.0.0 build 2397a86f at `172.16.2.101:5432`,
+as `ogadmin`, over TLS `sslmode=require` with the server CA: 27 passed per
+database and only `TestLiveNotifications` was skipped because LISTEN is
+rejected in thread-pool mode (SQLSTATE 0A000). `TestLiveTLS`,
+`TestLiveCompatibilityMode` and `TestLiveQuotedIdentifiers` passed. The server
+has no C or D database, so those modes have offline coverage only; 5.x/6.x
+remain unmeasured. See the [development tracker](development-progress.md#live-acceptance)
+for the run record and the [live acceptance runbook](live-acceptance.md).
 
 ## Upstream feature parity
 
@@ -353,18 +219,19 @@ around JSON change objects; openGauss also documents a `wal2json` output plugin
 (lite and latest extension references), so a consumer can ask for JSON
 directly.
 
-Wire protocol impact: none for the SQL-function path. The existing
-`QueryContext` can call the functions today; a helper would poll them, decode
-the plugin output and advance the slot. The risk is in the polling loop (slot
-retention, backpressure, restart at the last LSN), not in the protocol.
+Wire protocol impact: none for the SQL-function path. `QueryContext` calls the
+functions; the exported helpers wrap slot creation, slot reads and slot drop,
+and return the plugin output in `LogicalChange.Data`. The risk is in the
+polling loop (slot retention, backpressure, restart at the last LSN), not in
+the protocol.
 
 Pure-Go feasibility: high for the SQL-function path, with no new dependency.
-Testing needs a live server with `wal_level=logical`; the slot functions are not
-exercised by the scripted peer because the server owns the decoding.
+Live-tested on 7.0.0 with `wal_level=logical`; the scripted peer does not
+exercise slot decoding because the server owns it.
 
-Decision: the raw functions are usable now; a dedicated polling helper is a
-small future module once a live server can verify slot behaviour. The streaming
-path is not planned until its protocol messages are documented or measured.
+Decision: `CreateLogicalSlot`, `PeekLogicalChanges`, `ReadLogicalChanges` and
+`DropLogicalSlot` are implemented and live-tested on 7.0.0. The streaming path
+is not planned until its protocol messages are documented or measured.
 
 ### MySQL protocol compatibility (dolphin)
 
@@ -431,7 +298,7 @@ Decision: track upstream. No code until a cluster can be tested.
 | Area | Protocol | Client work | Pure-Go now | Decision |
 | --- | --- | --- | --- | --- |
 | Fully encrypted database | openGauss wire protocol, client-side crypto | Key store, CMK/CEK management, deterministic/randomized column codec | Possible but unspecified; needs a port and security review | Not planned |
-| Logical replication | SQL-function polling on the normal connection; a documented streaming client whose messages are not described | Poll the slot functions, decode plugin output, advance the slot | High for the SQL-function path, no new dependency | Raw functions usable now; polling helper later; streaming unverified |
+| Logical replication | SQL-function polling on the normal connection; a documented streaming client whose messages are not described | Poll the slot functions, decode plugin output, advance the slot | High for the SQL-function path, no new dependency | SQL helpers implemented and live-tested; streaming unverified |
 | MySQL listeners (dolphin) | MySQL protocol on a separate port | None for this driver; use `go-sql-driver/mysql` | n/a | Out of scope; documented client versions differ per release |
 | oGRAC | Connection protocol not documented for this client | Cluster-aware HA and role handling | Unknown | Track upstream |
 

@@ -4,7 +4,15 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
-## Unreleased
+## v0.3.0 — 2026-12-17
+
+Released from the tree that passed the 28-case live suite on openGauss 7.0.0
+build 2397a86f in PG, A and B modes over TLS `sslmode=require` with the server
+CA (27 passed per database; only the thread-pool `TestLiveNotifications` case
+skipped). This release adds the SQL compatibility mode declaration and
+validation, drains compatibility probes before caching or pinning, and makes
+quoted COPY and Listener identifiers follow the resolved mode. It also
+documents every supported DSN parameter in the package and README.
 
 ### Added
 
@@ -51,6 +59,11 @@ github.com/cocosip/go-opengauss@<version>`.
   `compatibilityMode` does not select `?` or `:name`, the driver does not
   rewrite them, and the wire protocol stays fixed. See the README, driver
   design, feature matrix and development tracker.
+- Documented every supported DSN parameter, including defaults, precedence,
+  TLS values and runtime-parameter behavior, in the package documentation and
+  README. `compatibility_mode` is documented as the only compatibility-mode
+  alias; other spellings such as `mode` and `compatibleMode` are not aliases
+  and follow the runtime-parameter rule.
 
 ## v0.2.0 — 2026-12-15
 

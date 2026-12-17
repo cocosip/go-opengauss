@@ -16,6 +16,45 @@
 // creating a Connector, or pass a Config to NewConnectorFromConfig when the
 // settings already exist as a struct.
 //
+// # DSN parameters
+//
+// Keyword/value DSNs (for example host=db user=app) and URLs with the postgres,
+// postgresql or opengauss scheme are accepted. Explicit DSN parameters win over
+// a service file, which wins over environment variables; the passfile supplies
+// a password only when nothing else does. The supported DSN keys are:
+//
+//   - host, port: comma-separated targets. A host starting with / names a
+//     Unix-domain socket directory.
+//   - user, password: login credentials. user defaults to the OS user name and
+//     password falls back to the passfile. NewConnectorFromConfig still
+//     requires an explicit User.
+//   - dbname, database: database name; defaults to the user name.
+//   - sslmode: disable, allow, prefer (the default), require, verify-ca,
+//     verify-full, or a name registered with RegisterTLSConfig.
+//   - sslrootcert, sslcert, sslkey: CA file and client certificate/key pair.
+//   - sslinline: true/1 or false/0; treat the certificate values as PEM data
+//     instead of paths.
+//   - sslpassword: passphrase for an RFC 1423 encrypted sslkey.
+//   - connect_timeout: per-target connect and startup timeout in seconds.
+//   - target_session_attrs: any, read-write, read-only, primary, standby or
+//     prefer-standby.
+//   - vector_types: off (the default) or auto, which probes the vector family
+//     OIDs once per physical connection.
+//   - application_name, fallback_application_name: startup application name.
+//   - options: startup options command-line string.
+//   - krbsrvname, krbspn: GSSAPI service name (default postgres) and explicit
+//     service principal.
+//   - service, passfile: service-file section name and passfile path.
+//   - compatibilityMode: auto (the default), A, B, C, PG or D. The option name
+//     is case-insensitive and compatibility_mode is the only alias; values are
+//     case-insensitive. It is a driver setting and is not sent at startup.
+//   - any other key: a startup runtime parameter such as TimeZone or
+//     search_path; the server validates its name.
+//
+// libpq connection keywords that the server cannot accept (sslcrl, gssencmode,
+// client_encoding, the TCP keepalive settings and the others listed in the
+// README) are rejected locally instead of being ignored.
+//
 // # Startup parameters
 //
 // The startup packet sends user, database and client_encoding=UTF8. Two
@@ -37,8 +76,10 @@
 // Config.CompatibilityMode and the compatibilityMode DSN setting declare the
 // database's fixed SQL compatibility mode: auto (the default), A, B, C, PG or
 // D. The value is case-insensitive, and compatibility_mode is accepted as an
-// alias. It is a driver setting, never a startup runtime parameter, and never
-// changes the wire protocol or the server's mode. A concrete declaration is
+// alias; other spellings such as mode and compatibleMode are not aliases and
+// follow the runtime-parameter rule. It is a driver setting, never a startup
+// runtime parameter, and never changes the wire protocol or the server's mode.
+// A concrete declaration is
 // validated when a physical connection opens; mismatch and unknown reports
 // fail. Auto caches the mode per physical connection and pins the first
 // observed mode for the connector. CopyIn probes SHOW sql_compatibility only
