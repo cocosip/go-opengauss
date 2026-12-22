@@ -1,6 +1,6 @@
 # Server and driver feature matrix
 
-Reviewed on 2026-12-17. A server release note dates a database feature. A project feature ID identifies work on the new module. Live 7.0.0 runs through 2026-12-17 cover PG, A and B modes (see the tracker; the 2026-12-17 suite ran in all three databases); no other server/feature pair below has passed live acceptance in this repository. See [CHANGELOG.md](../CHANGELOG.md) for release history, [driver-design.md](driver-design.md) for public contracts, and [development-progress.md](development-progress.md) for the tracker.
+Reviewed on 2026-12-22. A server release note dates a database feature. A project feature ID identifies work on the new module. Live 7.0.0 runs through 2026-12-17 cover PG, A and B modes (see the tracker; the 2026-12-17 suite ran in all three databases); no other server/feature pair below has passed live acceptance in this repository. See [CHANGELOG.md](../CHANGELOG.md) for release history, [driver-design.md](driver-design.md) for public contracts, and [development-progress.md](development-progress.md) for the tracker.
 
 ## Upstream Go history
 
@@ -113,7 +113,7 @@ the same result with different API names.
 
 ## Pure Go audit
 
-At `1b2ca1e`, the tracked upstream source contained no direct cgo import, #cgo directive or tracked C/C++ client library. With Go 1.26.0, CGO_ENABLED=0 and GOARCH=amd64, both `go build -mod=readonly ./...` and the dependency listing succeeded for the root module and the separate auth/kerberos module, targeting Windows and Linux. The selected package graphs had no CgoFiles. These are cross-build results; no authentication or live SQL operation was run.
+At `1b2ca1e`, the tracked upstream source contained no direct cgo import, #cgo directive or tracked C/C++ client library. With Go 1.27.0, CGO_ENABLED=0 and GOARCH=amd64, both `go build -mod=readonly ./...` and the dependency listing succeeded for the root module and the separate auth/kerberos module, targeting Windows and Linux. The selected package graphs had no CgoFiles. These are cross-build results; no authentication or live SQL operation was run.
 
 The paths below name the upstream reference checkout, not this module. This
 module keeps the provider hook in `krb.go` and ships no Kerberos implementation.

@@ -15,9 +15,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
-  # The CI toolchain is Go 1.27.x while go.mod declares go 1.26.0: the pinned
-  # golangci-lint v2.14.0 needs a 1.27.x toolchain, and the build environment
-  # may be newer than the language version the module targets.
+  # The CI toolchain is Go 1.27.x while go.mod declares go 1.27.0: the pinned
+  # golangci-lint v2.14.0 needs a 1.27.x toolchain, and the patch release may
+  # be newer than the language version the module targets.
   GO_VERSION: '1.27.x'
   GOTOOLCHAIN: local
   CGO_ENABLED: '0'

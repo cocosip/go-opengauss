@@ -4,6 +4,21 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
+## v0.4.0 — 2026-12-22
+
+### Changed
+
+- **Minimum Go toolchain raised to 1.27.0.** `go.mod` now declares
+  `go 1.27.0`; consumers must build with Go 1.27.0 or newer. CI keeps using
+  the Go 1.27.x toolchain, which the pinned
+  `golangci-lint` v2.14.0 requires. `go get -t -u ./...` and `go mod tidy`
+  leave the module with no external dependencies and no `go.sum`, because the
+  driver imports only the standard library and `internal/` packages.
+- The upstream pure-Go audit was re-run with Go 1.27.0, `CGO_ENABLED=0` and
+  `GOARCH=amd64` against Windows and Linux; `go build -mod=readonly ./...` and
+  the dependency listing still succeeded with no CgoFiles for the root module
+  and the separate `auth/kerberos` module.
+
 ## v0.3.1 — 2026-12-17
 
 ### Fixed
