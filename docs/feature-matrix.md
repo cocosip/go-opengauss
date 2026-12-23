@@ -1,6 +1,6 @@
 # Server and driver feature matrix
 
-Reviewed on 2026-12-22. A server release note dates a database feature. A project feature ID identifies work on the new module. Live 7.0.0 runs through 2026-12-17 cover PG, A and B modes (see the tracker; the 2026-12-17 suite ran in all three databases); no other server/feature pair below has passed live acceptance in this repository. See [CHANGELOG.md](../CHANGELOG.md) for release history, [driver-design.md](driver-design.md) for public contracts, and [development-progress.md](development-progress.md) for the tracker.
+Reviewed on 2026-12-22. A server release note dates a database feature. A project feature ID identifies work on the new module. Live 7.0.0 runs through 2026-12-17 cover PG, A and B modes (see the tracker; the 2026-12-17 suite ran in all three databases); no other server/feature pair below has passed live acceptance in this repository. See [changelog.md](changelog.md) for release history, [driver-design.md](driver-design.md) for public contracts, and [development-progress.md](development-progress.md) for the tracker.
 
 ## Upstream Go history
 

@@ -16,7 +16,7 @@ thread-pool `TestLiveNotifications` case skipped. 5.x/6.x builds, C/D modes and
 HA remain open; thread-pool mode rejects LISTEN. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
 acceptance state, [docs/feature-matrix.md](docs/feature-matrix.md) for the
-feature matrix, and [CHANGELOG.md](CHANGELOG.md) for release history.
+feature matrix, and [docs/changelog.md](docs/changelog.md) for release history.
 
 ## Requirements
 

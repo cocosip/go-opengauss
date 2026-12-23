@@ -1,6 +1,6 @@
 # Development and compatibility tracker
 
-Baseline: 2026-11-24. Target module: `github.com/cocosip/go-opengauss` (minimum Go version declared in [go.mod](../go.mod)). See [CHANGELOG.md](../CHANGELOG.md) for release history. Live acceptance covers openGauss 7.0.0 in PG, A and B modes. Remaining gaps are listed under Open items; the [feature matrix](feature-matrix.md) records implementation and the [driver design](driver-design.md) records public contracts.
+Baseline: 2026-11-24. Target module: `github.com/cocosip/go-opengauss` (minimum Go version declared in [go.mod](../go.mod)). See [changelog.md](changelog.md) for release history. Live acceptance covers openGauss 7.0.0 in PG, A and B modes. Remaining gaps are listed under Open items; the [feature matrix](feature-matrix.md) records implementation and the [driver design](driver-design.md) records public contracts.
 
 ## Updating status
 
