@@ -83,7 +83,7 @@ type BoolArray []bool
 
 // Scan implements sql.Scanner.
 func (a *BoolArray) Scan(src any) error {
-	elems, err := scanArrayElements(src, ",")
+	elems, err := scanArrayElements(src)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ type ByteaArray [][]byte
 
 // Scan implements sql.Scanner.
 func (a *ByteaArray) Scan(src any) error {
-	elems, err := scanArrayElements(src, ",")
+	elems, err := scanArrayElements(src)
 	if err != nil {
 		return err
 	}
@@ -177,7 +177,7 @@ type Float32Array []float32
 
 // Scan implements sql.Scanner.
 func (a *Float32Array) Scan(src any) error {
-	elems, err := scanArrayElements(src, ",")
+	elems, err := scanArrayElements(src)
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ type Float64Array []float64
 
 // Scan implements sql.Scanner.
 func (a *Float64Array) Scan(src any) error {
-	elems, err := scanArrayElements(src, ",")
+	elems, err := scanArrayElements(src)
 	if err != nil {
 		return err
 	}
@@ -265,7 +265,7 @@ type Int32Array []int32
 
 // Scan implements sql.Scanner.
 func (a *Int32Array) Scan(src any) error {
-	elems, err := scanArrayElements(src, ",")
+	elems, err := scanArrayElements(src)
 	if err != nil {
 		return err
 	}
@@ -309,7 +309,7 @@ type Int64Array []int64
 
 // Scan implements sql.Scanner.
 func (a *Int64Array) Scan(src any) error {
-	elems, err := scanArrayElements(src, ",")
+	elems, err := scanArrayElements(src)
 	if err != nil {
 		return err
 	}
@@ -353,7 +353,7 @@ type StringArray []string
 
 // Scan implements sql.Scanner.
 func (a *StringArray) Scan(src any) error {
-	elems, err := scanArrayElements(src, ",")
+	elems, err := scanArrayElements(src)
 	if err != nil {
 		return err
 	}
@@ -476,7 +476,7 @@ func (a GenericArray) Value() (driver.Value, error) {
 
 // scanArrayElements decodes a one-dimensional array into its element texts. A
 // NULL element is a nil entry and a NULL array returns nil elements.
-func scanArrayElements(src any, delimiter string) ([][]byte, error) {
+func scanArrayElements(src any) ([][]byte, error) {
 	if src == nil {
 		return nil, nil
 	}
@@ -484,7 +484,7 @@ func scanArrayElements(src any, delimiter string) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	dims, elems, err := parseArrayText(text, delimiter)
+	dims, elems, err := parseArrayText(text, ",")
 	if err != nil {
 		return nil, err
 	}

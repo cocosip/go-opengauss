@@ -3,10 +3,11 @@ name: CodeQL
 on:
   push:
     branches: [master, main, develop]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
   schedule:
     - cron: '23 2 * * 1'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -33,7 +34,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
       - uses: github/codeql-action/init@v4
         with:
           languages: go

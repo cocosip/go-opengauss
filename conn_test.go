@@ -474,7 +474,7 @@ func TestServerErrorPreservesSQLStateAndReuse(t *testing.T) {
 func TestAuthenticationFailure(t *testing.T) {
 	server := newFakeServer(t, func(s *fakeSession) {
 		s.readStartup()
-		s.sendAuthenticationSHA256(katSalt, katToken, 10000)
+		s.sendAuthenticationSHA256()
 		s.expectPassword()
 		s.sendError("28P01", `password authentication failed for user "alice"`)
 	})
@@ -1826,7 +1826,7 @@ func TestMultiHostStopsAfterFallbackAuthenticationFailure(t *testing.T) {
 			return
 		}
 		s.readStartup()
-		s.sendAuthenticationSHA256(katSalt, katToken, 10000)
+		s.sendAuthenticationSHA256()
 		s.expectPassword()
 		s.sendError("28P01", `password authentication failed for user "alice"`)
 	})
@@ -1848,7 +1848,7 @@ func TestMultiHostStopsAfterFallbackAuthenticationFailure(t *testing.T) {
 func TestMultiHostReportsLaterAuthenticationFailure(t *testing.T) {
 	rejecting := newFakeServer(t, func(s *fakeSession) {
 		s.readStartup()
-		s.sendAuthenticationSHA256(katSalt, katToken, 10000)
+		s.sendAuthenticationSHA256()
 		s.expectPassword()
 		s.sendError("28P01", `password authentication failed for user "alice"`)
 	})

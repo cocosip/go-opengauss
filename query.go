@@ -71,7 +71,7 @@ func (c *conn) QueryContext(ctx context.Context, statement string, args []driver
 	if err != nil {
 		return nil, err
 	}
-	return c.queryFramesOperation(ctx, "query", frames)
+	return c.queryFramesOperation(ctx, frames)
 }
 
 // execFrames sends messages and reads the command result within one operation
@@ -107,7 +107,8 @@ func (c *conn) execFrames(ctx context.Context, stage string, frames [][]byte) (s
 // queryFramesOperation sends messages and reads the row metadata. When the
 // result streams rows, the operation scope stays open until the rows reach
 // ReadyForQuery or are closed, so the caller's deadline covers every read.
-func (c *conn) queryFramesOperation(ctx context.Context, stage string, frames [][]byte) (*rows, error) {
+func (c *conn) queryFramesOperation(ctx context.Context, frames [][]byte) (*rows, error) {
+	const stage = "query"
 	start := time.Now()
 	if c.logEnabled(ctx, slog.LevelDebug) {
 		c.logAttrs(ctx, slog.LevelDebug, "query started", operationAttrs(stage, start)...)

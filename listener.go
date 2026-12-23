@@ -298,6 +298,8 @@ func (l *Listener) exec(req listenerRequest) error {
 
 // loop owns the session: it reads every backend message, serializes the
 // statements of all callers and reconnects when the session is lost.
+//
+//nolint:gocyclo // session state machine owns reconnection and statement serialization
 func (l *Listener) loop(current *conn) {
 	var (
 		incoming     chan listenerMessage

@@ -57,7 +57,8 @@ const (
 	// ProtocolVersion351 is the startup protocol version that all supported
 	// openGauss releases declare in src/include/libpq/pqcomm.h.
 	ProtocolVersion351 int32 = 196659
-	SSLRequestCode     int32 = 80877103
+	// SSLRequestCode asks the server to switch the connection to TLS.
+	SSLRequestCode int32 = 80877103
 	// CancelRequestCode asks the server to abort the statement running on the
 	// backend identified by the request's process ID and secret key.
 	CancelRequestCode int32 = 80877102
@@ -67,6 +68,7 @@ const (
 	MaxMessageSize = 128 << 20
 )
 
+// ErrMalformedMessage reports a backend message that cannot be decoded.
 var ErrMalformedMessage = errors.New("opengauss: malformed backend message")
 
 // ReadBuf is a cursor over one backend message body. The first malformed read
@@ -83,6 +85,7 @@ func (r *ReadBuf) fail() {
 	}
 }
 
+// Int32 reads a big-endian 32-bit integer.
 func (r *ReadBuf) Int32() int32 {
 	if r.Err != nil {
 		return 0
@@ -96,6 +99,7 @@ func (r *ReadBuf) Int32() int32 {
 	return v
 }
 
+// Int16 reads a big-endian 16-bit integer.
 func (r *ReadBuf) Int16() int16 {
 	if r.Err != nil {
 		return 0
@@ -109,6 +113,7 @@ func (r *ReadBuf) Int16() int16 {
 	return v
 }
 
+// Byte reads one byte.
 func (r *ReadBuf) Byte() byte {
 	if r.Err != nil {
 		return 0
@@ -137,6 +142,7 @@ func (r *ReadBuf) String() string {
 	return s
 }
 
+// Bytes reads n bytes and returns a sub-slice of the remaining buffer.
 func (r *ReadBuf) Bytes(n int) []byte {
 	if r.Err != nil {
 		return nil
@@ -150,6 +156,7 @@ func (r *ReadBuf) Bytes(n int) []byte {
 	return v
 }
 
+// Remaining reports how many unread bytes are left.
 func (r *ReadBuf) Remaining() int { return len(r.B) }
 
 // MessageWriter builds one frontend message. The length placeholder is filled
@@ -158,22 +165,27 @@ type MessageWriter struct {
 	buf []byte
 }
 
+// NewMessageWriter starts a frontend message of type typ.
 func NewMessageWriter(typ byte) *MessageWriter {
 	return &MessageWriter{buf: []byte{typ, 0, 0, 0, 0}}
 }
 
+// Int32 appends a big-endian 32-bit integer.
 func (w *MessageWriter) Int32(v int32) {
 	w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(v))
 }
 
+// Int16 appends a big-endian 16-bit integer.
 func (w *MessageWriter) Int16(v int16) {
 	w.buf = binary.BigEndian.AppendUint16(w.buf, uint16(v))
 }
 
+// Byte appends one byte.
 func (w *MessageWriter) Byte(b byte) {
 	w.buf = append(w.buf, b)
 }
 
+// Bytes appends b verbatim.
 func (w *MessageWriter) Bytes(b []byte) {
 	w.buf = append(w.buf, b...)
 }

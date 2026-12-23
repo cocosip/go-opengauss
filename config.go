@@ -68,11 +68,16 @@ const (
 	// CompatibilityModeAuto resolves the mode from the server once a physical
 	// connection needs to generate a mode-dependent statement.
 	CompatibilityModeAuto CompatibilityMode = "auto"
-	CompatibilityModeA    CompatibilityMode = "A"
-	CompatibilityModeB    CompatibilityMode = "B"
-	CompatibilityModeC    CompatibilityMode = "C"
-	CompatibilityModePG   CompatibilityMode = "PG"
-	CompatibilityModeD    CompatibilityMode = "D"
+	// CompatibilityModeA selects openGauss A compatibility mode.
+	CompatibilityModeA CompatibilityMode = "A"
+	// CompatibilityModeB selects openGauss B compatibility mode.
+	CompatibilityModeB CompatibilityMode = "B"
+	// CompatibilityModeC selects openGauss C compatibility mode.
+	CompatibilityModeC CompatibilityMode = "C"
+	// CompatibilityModePG selects openGauss PG compatibility mode.
+	CompatibilityModePG CompatibilityMode = "PG"
+	// CompatibilityModeD selects openGauss D compatibility mode.
+	CompatibilityModeD CompatibilityMode = "D"
 )
 
 // canonicalCompatibilityMode folds accepted names to their canonical values.
@@ -171,11 +176,17 @@ func (t Target) String() string {
 type TargetSessionAttrs string
 
 const (
-	TargetSessionAttrsAny           TargetSessionAttrs = "any"
-	TargetSessionAttrsReadWrite     TargetSessionAttrs = "read-write"
-	TargetSessionAttrsReadOnly      TargetSessionAttrs = "read-only"
-	TargetSessionAttrsPrimary       TargetSessionAttrs = "primary"
-	TargetSessionAttrsStandby       TargetSessionAttrs = "standby"
+	// TargetSessionAttrsAny accepts any server role.
+	TargetSessionAttrsAny TargetSessionAttrs = "any"
+	// TargetSessionAttrsReadWrite targets a server accepting reads and writes.
+	TargetSessionAttrsReadWrite TargetSessionAttrs = "read-write"
+	// TargetSessionAttrsReadOnly targets a read-only server.
+	TargetSessionAttrsReadOnly TargetSessionAttrs = "read-only"
+	// TargetSessionAttrsPrimary targets a primary server.
+	TargetSessionAttrsPrimary TargetSessionAttrs = "primary"
+	// TargetSessionAttrsStandby targets a standby server.
+	TargetSessionAttrsStandby TargetSessionAttrs = "standby"
+	// TargetSessionAttrsPreferStandby prefers a standby and falls back otherwise.
 	TargetSessionAttrsPreferStandby TargetSessionAttrs = "prefer-standby"
 )
 
@@ -440,6 +451,8 @@ func applyEnvironment(values map[string]string) {
 
 // parseKeywordDSN parses a libpq-style keyword/value DSN. Values may be
 // single-quoted and may use backslash escapes inside and outside quotes.
+//
+//nolint:gocyclo // libpq keyword/value state machine keeps quoting rules in one place
 func parseKeywordDSN(dsn string) (map[string]string, error) {
 	values := make(map[string]string)
 	i, n := 0, len(dsn)
@@ -683,6 +696,8 @@ func splitEndpoint(endpoint string) (host, port string, hasPort bool, err error)
 // newConfig validates the parsed parameter set. Explicit settings are
 // authoritative; only host, port, database name, sslmode and vector_types have
 // defaults.
+//
+//nolint:gocyclo // central parameter validation switch keeps one message per key
 func newConfig(values map[string]string) (*Config, error) {
 	cfg := &Config{
 		SSLMode:           SSLModePrefer,
@@ -805,29 +820,31 @@ func newConfig(values map[string]string) (*Config, error) {
 // the DSN's presence semantics, which distinguish an omitted host from an
 // explicitly empty one. A Config that already carries Targets keeps them: they
 // are validated instead of being rebuilt from host and port.
-func (cfg *Config) normalize(hostValue string, hostSet bool, portValue string, portSet bool, fallbackApplicationName string) error {
-	if cfg.SSLMode == "" {
-		cfg.SSLMode = SSLModePrefer
+//
+//nolint:gocyclo // defaults and cross-field validation form one ordered sequence
+func (c *Config) normalize(hostValue string, hostSet bool, portValue string, portSet bool, fallbackApplicationName string) error {
+	if c.SSLMode == "" {
+		c.SSLMode = SSLModePrefer
 	}
-	if cfg.VectorTypes == "" {
-		cfg.VectorTypes = VectorTypesOff
+	if c.VectorTypes == "" {
+		c.VectorTypes = VectorTypesOff
 	}
-	if cfg.CompatibilityMode == "" {
-		cfg.CompatibilityMode = CompatibilityModeAuto
+	if c.CompatibilityMode == "" {
+		c.CompatibilityMode = CompatibilityModeAuto
 	} else {
-		mode, err := parseCompatibilityMode(string(cfg.CompatibilityMode))
+		mode, err := parseCompatibilityMode(string(c.CompatibilityMode))
 		if err != nil {
 			return err
 		}
-		cfg.CompatibilityMode = mode
+		c.CompatibilityMode = mode
 	}
-	if cfg.compatibilityPin == nil {
-		cfg.compatibilityPin = &compatibilityPin{}
+	if c.compatibilityPin == nil {
+		c.compatibilityPin = &compatibilityPin{}
 	}
-	if err := cfg.checkTextFields(); err != nil {
+	if err := c.checkTextFields(); err != nil {
 		return err
 	}
-	for key, value := range cfg.RuntimeParams {
+	for key, value := range c.RuntimeParams {
 		if key == "" {
 			return errors.New("opengauss: a runtime parameter has an empty name")
 		}
@@ -842,36 +859,36 @@ func (cfg *Config) normalize(hostValue string, hostSet bool, portValue string, p
 			return fmt.Errorf("opengauss: runtime parameter %q is already set by the driver", key)
 		}
 	}
-	if len(cfg.RuntimeParams) > 0 {
-		params := make(map[string]string, len(cfg.RuntimeParams))
-		for key, value := range cfg.RuntimeParams {
+	if len(c.RuntimeParams) > 0 {
+		params := make(map[string]string, len(c.RuntimeParams))
+		for key, value := range c.RuntimeParams {
 			params[key] = value
 		}
-		cfg.RuntimeParams = params
+		c.RuntimeParams = params
 	}
-	if cfg.User == "" {
+	if c.User == "" {
 		return errors.New("opengauss: missing the required user parameter: set user in the DSN, PGUSER in the environment or a service file")
 	}
-	if !cfg.SSLMode.valid() && !hasRegisteredTLSConfig(string(cfg.SSLMode)) {
-		return fmt.Errorf("opengauss: unsupported sslmode %q: use disable, allow, prefer, require, verify-ca, verify-full or a name registered with RegisterTLSConfig", cfg.SSLMode)
+	if !c.SSLMode.valid() && !hasRegisteredTLSConfig(string(c.SSLMode)) {
+		return fmt.Errorf("opengauss: unsupported sslmode %q: use disable, allow, prefer, require, verify-ca, verify-full or a name registered with RegisterTLSConfig", c.SSLMode)
 	}
-	if cfg.TargetSessionAttrs != "" && !cfg.TargetSessionAttrs.valid() {
-		return fmt.Errorf("opengauss: unsupported target_session_attrs %q: use any, read-write, read-only, primary, standby or prefer-standby", cfg.TargetSessionAttrs)
+	if c.TargetSessionAttrs != "" && !c.TargetSessionAttrs.valid() {
+		return fmt.Errorf("opengauss: unsupported target_session_attrs %q: use any, read-write, read-only, primary, standby or prefer-standby", c.TargetSessionAttrs)
 	}
-	if !cfg.VectorTypes.valid() {
-		return fmt.Errorf("opengauss: unsupported vector_types %q: use off or auto", cfg.VectorTypes)
+	if !c.VectorTypes.valid() {
+		return fmt.Errorf("opengauss: unsupported vector_types %q: use off or auto", c.VectorTypes)
 	}
-	if cfg.ConnectTimeout < 0 {
+	if c.ConnectTimeout < 0 {
 		return errors.New("opengauss: connect_timeout must not be negative")
 	}
-	if len(cfg.Targets) == 0 {
+	if len(c.Targets) == 0 {
 		targets, err := parseTargets(hostValue, hostSet, portValue, portSet)
 		if err != nil {
 			return err
 		}
-		cfg.Targets = targets
+		c.Targets = targets
 	}
-	for i, target := range cfg.Targets {
+	for i, target := range c.Targets {
 		if target.Host == "" {
 			return fmt.Errorf("opengauss: target %d has an empty host", i+1)
 		}
@@ -882,51 +899,51 @@ func (cfg *Config) normalize(hostValue string, hostSet bool, portValue string, p
 			return fmt.Errorf("opengauss: target %d port %d is outside 1-65535", i+1, target.Port)
 		}
 	}
-	cfg.Host, cfg.Port = cfg.Targets[0].Host, cfg.Targets[0].Port
-	if (cfg.SSLClientCert == "") != (cfg.SSLClientKey == "") && cfg.SSLMode != SSLModeDisable {
+	c.Host, c.Port = c.Targets[0].Host, c.Targets[0].Port
+	if (c.SSLClientCert == "") != (c.SSLClientKey == "") && c.SSLMode != SSLModeDisable {
 		return errors.New("opengauss: sslcert and sslkey must be specified together")
 	}
-	if cfg.Database == "" {
-		cfg.Database = cfg.User
+	if c.Database == "" {
+		c.Database = c.User
 	}
 	// fallback_application_name only applies when nothing supplied an
 	// application_name, as in libpq.
-	if cfg.ApplicationName == "" {
-		cfg.ApplicationName = fallbackApplicationName
+	if c.ApplicationName == "" {
+		c.ApplicationName = fallbackApplicationName
 	}
 	// A password the application supplied applies to every target. The DSN
 	// parser records the same state; a password that a passfile supplied leaves
 	// the per-target lookup in place.
-	if cfg.Password != "" && cfg.passfile == "" {
-		cfg.passwordSet = true
+	if c.Password != "" && c.passfile == "" {
+		c.passwordSet = true
 	}
 	return nil
 }
 
 // checkTextFields rejects a NUL byte in a setting that is sent to the server, as
 // the DSN parser does for every parameter value.
-func (cfg *Config) checkTextFields() error {
+func (c *Config) checkTextFields() error {
 	fields := []struct {
 		name  string
 		value string
 	}{
-		{"user", cfg.User},
-		{"password", cfg.Password},
-		{"dbname", cfg.Database},
-		{"application_name", cfg.ApplicationName},
-		{"options", cfg.Options},
-		{"krbsrvname", cfg.KrbSrvname},
-		{"krbspn", cfg.KrbSpn},
-		{"sslrootcert", cfg.SSLRootCert},
-		{"sslcert", cfg.SSLClientCert},
-		{"sslkey", cfg.SSLClientKey},
+		{"user", c.User},
+		{"password", c.Password},
+		{"dbname", c.Database},
+		{"application_name", c.ApplicationName},
+		{"options", c.Options},
+		{"krbsrvname", c.KrbSrvname},
+		{"krbspn", c.KrbSpn},
+		{"sslrootcert", c.SSLRootCert},
+		{"sslcert", c.SSLClientCert},
+		{"sslkey", c.SSLClientKey},
 	}
 	for _, field := range fields {
 		if strings.IndexByte(field.value, 0) >= 0 {
 			return fmt.Errorf("opengauss: connection parameter %q contains a NUL byte", field.name)
 		}
 	}
-	for i, target := range cfg.Targets {
+	for i, target := range c.Targets {
 		if strings.IndexByte(target.Host, 0) >= 0 {
 			return fmt.Errorf("opengauss: target %d host contains a NUL byte", i+1)
 		}

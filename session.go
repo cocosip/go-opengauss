@@ -58,7 +58,7 @@ const sessionStateQuery = "SELECT pg_catalog.pg_is_in_recovery(), pg_catalog.cur
 func (c *conn) detectSessionState(ctx context.Context) (sessionState, error) {
 	query := proto.NewMessageWriter(proto.MsgQuery)
 	query.String(sessionStateQuery)
-	result, err := c.queryFramesOperation(ctx, "query", [][]byte{query.Finish()})
+	result, err := c.queryFramesOperation(ctx, [][]byte{query.Finish()})
 	if err != nil {
 		return sessionState{}, err
 	}
@@ -147,7 +147,7 @@ func (c *conn) compatibilityMode(ctx context.Context) (string, error) {
 	}
 	query := proto.NewMessageWriter(proto.MsgQuery)
 	query.String(compatibilityQuery)
-	result, err := c.queryFramesOperation(ctx, "query", [][]byte{query.Finish()})
+	result, err := c.queryFramesOperation(ctx, [][]byte{query.Finish()})
 	if err != nil {
 		return "", err
 	}

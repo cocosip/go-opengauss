@@ -405,7 +405,7 @@ func (s *fakeSession) completeStartupEncoding(encoding string, check func(params
 	if check != nil {
 		check(params)
 	}
-	s.sendAuthenticationSHA256(katSalt, katToken, 10000)
+	s.sendAuthenticationSHA256()
 	proof := s.expectPassword()
 	if want := katProof + "\x00"; string(proof) != want {
 		s.fail("client password proof = %q, want %q", proof, want)
@@ -418,13 +418,13 @@ func (s *fakeSession) completeStartupEncoding(encoding string, check func(params
 	s.sendReady(proto.TxnIdle)
 }
 
-func (s *fakeSession) sendAuthenticationSHA256(salt, token string, iteration int32) {
+func (s *fakeSession) sendAuthenticationSHA256() {
 	m := proto.NewMessageWriter(proto.MsgAuthenticationRequest)
 	m.Int32(auth.RequestSHA256)
 	m.Int32(auth.StoredSHA256)
-	m.Bytes([]byte(salt))
-	m.Bytes([]byte(token))
-	m.Int32(iteration)
+	m.Bytes([]byte(katSalt))
+	m.Bytes([]byte(katToken))
+	m.Int32(10000)
 	s.writeRaw(m.Finish())
 }
 

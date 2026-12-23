@@ -187,7 +187,7 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 	if err != nil {
 		return nil, err
 	}
-	return s.conn.queryFramesOperation(ctx, "query", frames)
+	return s.conn.queryFramesOperation(ctx, frames)
 }
 
 // Close deallocates the server-side statement.

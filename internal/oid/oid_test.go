@@ -9,11 +9,11 @@ import (
 )
 
 func TestDecode(t *testing.T) {
-	utc := func(hour, min, sec int) time.Time {
-		return time.Date(2026, 1, 2, hour, min, sec, 123456000, time.UTC)
+	utc := func(hour, minute, sec int) time.Time {
+		return time.Date(2026, 1, 2, hour, minute, sec, 123456000, time.UTC)
 	}
-	zoned := func(hour, min, sec, offset int) time.Time {
-		return time.Date(2026, 1, 2, hour, min, sec, 123456000, time.FixedZone("", offset))
+	zoned := func(hour, minute, sec, offset int) time.Time {
+		return time.Date(2026, 1, 2, hour, minute, sec, 123456000, time.FixedZone("", offset))
 	}
 	tests := []struct {
 		name string

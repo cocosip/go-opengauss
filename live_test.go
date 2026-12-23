@@ -349,6 +349,8 @@ func TestLiveMultiVectorSearch(t *testing.T) {
 // TestLiveCopyOut reads a COPY ... TO STDOUT stream from a real server: a NULL
 // field, a tab inside a value and an early close that must leave the session
 // usable for the next statement.
+//
+//nolint:gocyclo // live acceptance scenario reads top to bottom
 func TestLiveCopyOut(t *testing.T) {
 	dsn := os.Getenv("OPENGAUSS_DSN")
 	if dsn == "" {
@@ -813,6 +815,8 @@ func TestLiveMultipleResultSets(t *testing.T) {
 // update, row iteration, a scalar function, a manual transaction and a JSONB
 // round trip. Every object it creates carries a unique suffix and is dropped
 // again, so the DSN may point at a shared disposable database.
+//
+//nolint:gocyclo // live acceptance scenario reads top to bottom
 func TestLiveOfficialExamples(t *testing.T) {
 	dsn := os.Getenv("OPENGAUSS_DSN")
 	if dsn == "" {
@@ -997,6 +1001,8 @@ func TestLiveOfficialExamples(t *testing.T) {
 // types it keeps as text. A dolphin-compatible B database changes some of the
 // type rules, so those cases are asserted only where the server reports that
 // compatibility mode.
+//
+//nolint:gocyclo // live acceptance scenario reads top to bottom
 func TestLiveTypes(t *testing.T) {
 	dsn := os.Getenv("OPENGAUSS_DSN")
 	if dsn == "" {
@@ -1962,7 +1968,7 @@ func TestLiveTLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseDSN: %v", err)
 	}
-	open := func(name string, cfg Config) *sql.DB {
+	open := func(name string, cfg Config) {
 		t.Helper()
 		connector, err := NewConnectorFromConfig(cfg)
 		if err != nil {
@@ -1982,7 +1988,6 @@ func TestLiveTLS(t *testing.T) {
 		if !strings.Contains(version, "openGauss") {
 			t.Fatalf("%s: version = %q, want an openGauss banner", name, version)
 		}
-		return db
 	}
 
 	requireCfg := *base

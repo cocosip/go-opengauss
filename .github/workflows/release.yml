@@ -10,14 +10,13 @@ jobs:
   release:
     name: Create Release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Generate changelog
+      - name: Generate Changelog
         shell: bash
         run: |
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || git rev-list --max-parents=0 HEAD)
@@ -25,7 +24,10 @@ jobs:
           {
             echo "## What's Changed"
             echo
-            git log "${PREV_TAG}..HEAD" --pretty=tformat:"- %s" --no-merges
+            # Keep @handles in a commit subject from pinging that GitHub user:
+            # an HTML comment stops the mention token without changing the text.
+            git log "${PREV_TAG}..HEAD" --pretty=tformat:"- %s" --no-merges |
+              sed -E 's/@([A-Za-z0-9_-]+)/@<!-- -->\1/g'
             echo
             echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${CURR_TAG}"
           } > CHANGELOG_BODY.md
@@ -44,7 +46,7 @@ jobs:
               echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
           esac
 
-      - name: Create release
+      - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
           body_path: CHANGELOG_BODY.md

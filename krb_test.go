@@ -47,11 +47,11 @@ func registerFakeGSS(t *testing.T, client *fakeGSS) {
 
 // gssStartup sends AuthenticationGSS, checks the first client token, then
 // finishes the startup exchange.
-func gssStartup(s *fakeSession, wantToken string) {
+func gssStartup(s *fakeSession) {
 	s.readStartup()
 	s.sendAuthenticationGSS(auth.RequestGSS, nil)
-	if got := string(s.expectPassword()); got != wantToken {
-		s.fail("initial GSS token = %q, want %q", got, wantToken)
+	if got := string(s.expectPassword()); got != "initial-token" {
+		s.fail("initial GSS token = %q, want %q", got, "initial-token")
 	}
 }
 
@@ -76,7 +76,7 @@ func TestGSSAuthentication(t *testing.T) {
 	registerFakeGSS(t, client)
 
 	server := newFakeServer(t, func(s *fakeSession) {
-		gssStartup(s, "initial-token")
+		gssStartup(s)
 		completeGSSStartup(s)
 		completePing(s)
 	})
@@ -95,7 +95,7 @@ func TestGSSServiceNameOverride(t *testing.T) {
 	registerFakeGSS(t, client)
 
 	server := newFakeServer(t, func(s *fakeSession) {
-		gssStartup(s, "initial-token")
+		gssStartup(s)
 		completeGSSStartup(s)
 		completePing(s)
 	})
@@ -114,7 +114,7 @@ func TestGSSExplicitSPN(t *testing.T) {
 	registerFakeGSS(t, client)
 
 	server := newFakeServer(t, func(s *fakeSession) {
-		gssStartup(s, "initial-token")
+		gssStartup(s)
 		completeGSSStartup(s)
 		completePing(s)
 	})
@@ -136,7 +136,7 @@ func TestGSSContinue(t *testing.T) {
 	registerFakeGSS(t, client)
 
 	server := newFakeServer(t, func(s *fakeSession) {
-		gssStartup(s, "initial-token")
+		gssStartup(s)
 		s.sendAuthenticationGSS(auth.RequestGSSContinue, []byte("server-token"))
 		if got := string(s.expectPassword()); got != "final-token" {
 			s.fail("continued GSS token = %q, want final-token", got)
@@ -159,7 +159,7 @@ func TestGSSContinueWithoutToken(t *testing.T) {
 	registerFakeGSS(t, client)
 
 	server := newFakeServer(t, func(s *fakeSession) {
-		gssStartup(s, "initial-token")
+		gssStartup(s)
 		s.sendAuthenticationGSS(auth.RequestGSSContinue, []byte("server-token"))
 		completeGSSStartup(s)
 		completePing(s)
@@ -232,7 +232,7 @@ func TestGSSContinueError(t *testing.T) {
 	registerFakeGSS(t, client)
 
 	server := newFakeServer(t, func(s *fakeSession) {
-		gssStartup(s, "initial-token")
+		gssStartup(s)
 		s.sendAuthenticationGSS(auth.RequestGSSContinue, []byte("server-token"))
 	})
 	connector, err := NewConnector(testDSN(server, ""))
@@ -271,7 +271,7 @@ func TestGSSProviderIsPerConnection(t *testing.T) {
 	})
 
 	server := newFakeServer(t, func(s *fakeSession) {
-		gssStartup(s, "initial-token")
+		gssStartup(s)
 		completeGSSStartup(s)
 		completePing(s)
 	})

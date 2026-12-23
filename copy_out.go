@@ -359,9 +359,9 @@ func parseCSVRow(buf []byte, format copyOutFormat) ([]copyField, int, bool, erro
 		}
 		field := copyField{}
 		if buf[i] == format.quote {
-			value, end, ok, err := parseQuotedCSVField(buf, i, format)
-			if err != nil || !ok {
-				return nil, 0, false, err
+			value, end, ok := parseQuotedCSVField(buf, i, format)
+			if !ok {
+				return nil, 0, false, nil
 			}
 			field.value, i = value, end
 		} else {
@@ -405,17 +405,17 @@ func parseCSVRow(buf []byte, format copyOutFormat) ([]copyField, int, bool, erro
 // parseQuotedCSVField reads one quoted CSV field. The quote character doubles to
 // stand for itself by default; a distinct ESCAPE character escapes the quote
 // and itself, and any other character follows it unchanged.
-func parseQuotedCSVField(buf []byte, start int, format copyOutFormat) ([]byte, int, bool, error) {
+func parseQuotedCSVField(buf []byte, start int, format copyOutFormat) ([]byte, int, bool) {
 	var value []byte
 	i := start + 1
 	for {
 		if i >= len(buf) {
-			return nil, 0, false, nil
+			return nil, 0, false
 		}
 		c := buf[i]
 		if c == format.escape && format.escape != format.quote {
 			if i+1 >= len(buf) {
-				return nil, 0, false, nil
+				return nil, 0, false
 			}
 			next := buf[i+1]
 			if next == format.quote || next == format.escape {
@@ -432,7 +432,7 @@ func parseQuotedCSVField(buf []byte, start int, format copyOutFormat) ([]byte, i
 				if i+1 >= len(buf) {
 					// A quote at the end of the buffer may be the first half of
 					// a doubled quote, so the row is not complete yet.
-					return nil, 0, false, nil
+					return nil, 0, false
 				}
 				if buf[i+1] == format.quote {
 					value = append(value, format.quote)
@@ -440,7 +440,7 @@ func parseQuotedCSVField(buf []byte, start int, format copyOutFormat) ([]byte, i
 					continue
 				}
 			}
-			return value, i + 1, true, nil
+			return value, i + 1, true
 		}
 		value = append(value, c)
 		i++

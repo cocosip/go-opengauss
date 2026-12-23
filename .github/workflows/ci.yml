@@ -1,0 +1,182 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, develop]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  GO_VERSION: '1.27.x'
+  GOTOOLCHAIN: local
+  CGO_ENABLED: '0'
+  # Build tag for the database acceptance suite.
+  ACCEPTANCE_TAGS: live
+  # Native auth/proxy ABI fixtures; non-empty only in go-oceanbase.
+  NATIVE_ABI_TAGS: ''
+  # Packages with protocol-peer benchmarks; empty disables the PR benchmark step.
+  BENCH_PACKAGES: ''
+  # Combined-profile regression floor; raised only with new tests.
+  COVERAGE_FLOOR: '82'
+
+jobs:
+  test:
+    name: Test (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Download and verify dependencies
+        run: |
+          go mod download
+          go mod verify
+      - name: Unit tests with coverage
+        run: go test ./... -count=1 -covermode=atomic -coverprofile=coverage.out -timeout 10m
+      - name: Enforce coverage floor
+        shell: bash
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')
+          echo "total coverage: ${total}% (floor: ${COVERAGE_FLOOR}%)"
+          awk -v got="$total" -v floor="$COVERAGE_FLOOR" \
+            'BEGIN { if (got + 0 < floor + 0) { printf "coverage %.1f%% is below the %s%% floor\n", got, floor; exit 1 } }'
+      - name: Upload coverage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-linux
+          path: coverage.out
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Compile acceptance tests without a database
+        run: go test -tags="$ACCEPTANCE_TAGS" ./... -run '^$' -timeout 1m
+      - name: Build native authentication and proxy code
+        if: env.NATIVE_ABI_TAGS != ''
+        run: go build -tags gssapi ./...
+      - name: Vet native authentication and proxy code
+        if: env.NATIVE_ABI_TAGS != ''
+        run: go vet -tags "$NATIVE_ABI_TAGS" ./...
+      - name: Test native authentication and proxy ABI fixtures
+        if: env.NATIVE_ABI_TAGS != ''
+        run: go test -tags="$NATIVE_ABI_TAGS" ./internal/auth ./obproxy -count=1 -timeout 3m
+      - name: Run protocol-peer benchmarks
+        if: github.event_name == 'pull_request' && env.BENCH_PACKAGES != ''
+        shell: bash
+        run: go test ${{ env.BENCH_PACKAGES }} -run '^$' -bench . -benchmem -timeout 5m > benchmark-results.txt
+      - name: Upload benchmark results
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && env.BENCH_PACKAGES != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results
+          path: benchmark-results.txt
+          retention-days: 30
+
+  platform:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Build packages
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Unit tests
+        shell: bash
+        run: go test ./... -count=1 -timeout 10m
+      - name: Test native authentication and proxy ABI fixtures
+        if: env.NATIVE_ABI_TAGS != '' && matrix.os == 'windows-latest'
+        run: go test -tags="$NATIVE_ABI_TAGS" ./internal/auth ./obproxy -count=1 -timeout 3m
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Check formatting and module files
+        shell: bash
+        run: |
+          files=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$files" ]; then
+            printf 'Run gofmt on:\n%s\n' "$files"
+            exit 1
+          fi
+          go mod tidy -diff
+      - name: Check GitHub Actions workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.14.0
+          args: --build-tags=${{ env.ACCEPTANCE_TAGS }} --timeout=10m
+
+  race:
+    name: Race
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Race detector
+        run: go test -race ./... -count=1 -timeout 10m
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {goos: linux, goarch: amd64}
+          - {goos: linux, goarch: arm64}
+          - {goos: windows, goarch: amd64}
+          - {goos: darwin, goarch: amd64}
+          - {goos: darwin, goarch: arm64}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Cross-build with CGO disabled
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build ./...
+
+  release:
+    name: Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [test, lint, race, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
