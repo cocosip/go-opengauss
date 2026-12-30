@@ -55,6 +55,10 @@
 // client_encoding, the TCP keepalive settings and the others listed in the
 // README) are rejected locally instead of being ignored.
 //
+// NewConnectorFromConfig accepts the same settings as exported Config fields,
+// including Passfile for a libpq passfile and SSLPassword for an encrypted
+// sslkey.
+//
 // # Startup parameters
 //
 // The startup packet sends user, database and client_encoding=UTF8. Two

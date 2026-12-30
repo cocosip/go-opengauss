@@ -2036,10 +2036,10 @@ func TestLiveTLS(t *testing.T) {
 	inlineCfg.SSLRootCert = string(caPEM)
 	inlineCfg.SSLClientCert = string(certPEM)
 	inlineCfg.SSLClientKey = string(keyPEM)
-	inlineCfg.sslPassword = "inline-secret"
+	inlineCfg.SSLPassword = "inline-secret"
 	open("inline PEM and encrypted key", inlineCfg)
 	wrongPasswordCfg := inlineCfg
-	wrongPasswordCfg.sslPassword = "wrong-password"
+	wrongPasswordCfg.SSLPassword = "wrong-password"
 	if _, err := NewConnectorFromConfig(wrongPasswordCfg); err == nil {
 		t.Error("an encrypted key with the wrong sslpassword was accepted")
 	}
@@ -2094,6 +2094,105 @@ func TestLiveTLS(t *testing.T) {
 	_ = mismatchDB.Close()
 	if err == nil {
 		t.Fatal("verify-full accepted a certificate for a different host name")
+	}
+}
+
+// TestLiveAuthenticationVariant checks that a connection using a different
+// server authentication exchange succeeds. Set OPENGAUSS_AUTH_DSN to a DSN
+// for the temporary account; OPENGAUSS_AUTH_USER optionally names the account
+// expected from SELECT current_user, otherwise the DSN user is used. The test
+// is skipped in a normal run.
+func TestLiveAuthenticationVariant(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_AUTH_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_AUTH_DSN to exercise an alternate authentication exchange")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	want := os.Getenv("OPENGAUSS_AUTH_USER")
+	if want == "" {
+		want = cfg.User
+	}
+	db, err := sql.Open("opengauss", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	var current string
+	if err := db.QueryRowContext(ctx, "SELECT current_user").Scan(&current); err != nil {
+		t.Fatalf("connect with the alternate authentication exchange: %v", err)
+	}
+	if current != want {
+		t.Errorf("current_user = %q, want %q", current, want)
+	}
+}
+
+// TestLiveClientCertificate verifies a mutually authenticated TLS session and
+// the rejection of a connection without the client certificate. Set
+// OPENGAUSS_MTLS_DSN (including the certificate account, database and TLS
+// root), OPENGAUSS_MTLS_CERT and OPENGAUSS_MTLS_KEY to run it; the test is
+// skipped in a normal run.
+func TestLiveClientCertificate(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_MTLS_DSN")
+	certPath := os.Getenv("OPENGAUSS_MTLS_CERT")
+	keyPath := os.Getenv("OPENGAUSS_MTLS_KEY")
+	if dsn == "" || certPath == "" || keyPath == "" {
+		t.Skip("set OPENGAUSS_MTLS_DSN, OPENGAUSS_MTLS_CERT and OPENGAUSS_MTLS_KEY to run the mutual TLS cases")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	if cfg.SSLRootCert == "" {
+		cfg.SSLRootCert = os.Getenv("OPENGAUSS_SSLROOTCERT")
+	}
+	cfg.SSLMode = SSLModeVerifyFull
+	cfg.SSLClientCert = certPath
+	cfg.SSLClientKey = keyPath
+	cfg.SSLInline = false
+	want := os.Getenv("OPENGAUSS_MTLS_USER")
+	if want == "" {
+		want = cfg.User
+	}
+
+	connector, err := NewConnectorFromConfig(*cfg)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig with client certificate: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	var current string
+	err = db.QueryRowContext(ctx, "SELECT current_user").Scan(&current)
+	_ = db.Close()
+	if err != nil {
+		t.Fatalf("mutual TLS connection: %v", err)
+	}
+	if current != want {
+		t.Errorf("current_user = %q, want %q", current, want)
+	}
+
+	noCert := *cfg
+	noCert.SSLClientCert = ""
+	noCert.SSLClientKey = ""
+	plainConnector, err := NewConnectorFromConfig(noCert)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig without client certificate: %v", err)
+	}
+	plain := sql.OpenDB(plainConnector)
+	defer func() { _ = plain.Close() }()
+	err = plain.PingContext(ctx)
+	if err == nil {
+		t.Fatal("the server accepted a cert-auth account without a client certificate")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "client certificate") {
+		t.Errorf("missing-certificate error = %v, want a client-certificate rejection", err)
 	}
 }
 
@@ -2342,6 +2441,77 @@ func TestLiveCompatibilityMode(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("mismatch error = %q, want substring %q", err, want)
 		}
+	}
+}
+
+// TestLiveTargetSessionAttrs verifies target_session_attrs against the real
+// server role. The expectations adapt to a primary, read-only primary or
+// standby server, so the same test also works when the endpoint changes role.
+func TestLiveTargetSessionAttrs(t *testing.T) {
+	dsn := os.Getenv("OPENGAUSS_DSN")
+	if dsn == "" {
+		t.Skip("set OPENGAUSS_DSN to run against a live openGauss server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	cfg, err := ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	probeCfg := *cfg
+	probeCfg.TargetSessionAttrs = TargetSessionAttrsAny
+	probe := sql.OpenDB(mustConnectorFromConfig(t, probeCfg))
+	defer func() { _ = probe.Close() }()
+
+	var inRecoveryText, readOnlyText string
+	if err := probe.QueryRowContext(ctx,
+		"SELECT pg_catalog.pg_is_in_recovery()::text, pg_catalog.current_setting('transaction_read_only')").
+		Scan(&inRecoveryText, &readOnlyText); err != nil {
+		t.Fatalf("read server role: %v", err)
+	}
+	inRecovery, err := parseServerBool(inRecoveryText)
+	if err != nil {
+		t.Fatalf("parse pg_is_in_recovery: %v", err)
+	}
+	readOnly, err := parseServerBool(readOnlyText)
+	if err != nil {
+		t.Fatalf("parse transaction_read_only: %v", err)
+	}
+	t.Logf("server state: inRecovery=%v readOnly=%v", inRecovery, readOnly)
+
+	tests := []struct {
+		attrs TargetSessionAttrs
+		want  bool
+	}{
+		{TargetSessionAttrsAny, true},
+		{TargetSessionAttrsPreferStandby, true},
+		{TargetSessionAttrsReadWrite, !readOnly},
+		{TargetSessionAttrsReadOnly, readOnly},
+		{TargetSessionAttrsPrimary, !inRecovery},
+		{TargetSessionAttrsStandby, inRecovery},
+	}
+	for _, tc := range tests {
+		t.Run(string(tc.attrs), func(t *testing.T) {
+			caseCfg := *cfg
+			caseCfg.TargetSessionAttrs = tc.attrs
+			db := sql.OpenDB(mustConnectorFromConfig(t, caseCfg))
+			defer func() { _ = db.Close() }()
+
+			err := db.PingContext(ctx)
+			if tc.want && err != nil {
+				t.Fatalf("target_session_attrs=%s rejected an eligible server: %v", tc.attrs, err)
+			}
+			if tc.want {
+				return
+			}
+			if err == nil {
+				t.Fatalf("target_session_attrs=%s accepted an ineligible server", tc.attrs)
+			}
+			if !strings.Contains(err.Error(), "target_session_attrs="+string(tc.attrs)) {
+				t.Errorf("rejection error = %v, want the requested attrs in the message", err)
+			}
+		})
 	}
 }
 

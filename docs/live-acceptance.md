@@ -2,16 +2,22 @@
 
 This runbook provisions a disposable openGauss endpoint and records the live
 evidence that [development-progress.md](development-progress.md) requires. It
-was executed against the 172.16.2.101 single-node environment in PG, A and B
-modes. That environment runs openGauss 7.0.0 with `ssl=on`,
+was executed against the 172.16.2.101 single-node environment in PG, A, B, C
+and D modes. That environment runs openGauss 7.0.0 with `ssl=on`,
 `enable_thread_pool=on` and `wal_level=logical`, and needs
-`OPENGAUSS_SSLROOTCERT` for the TLS cases. The 2026-12-17 live run
-passed 27 of 28 cases per mode database over `sslmode=require` with the server
-CA; only the thread-pool `TestLiveNotifications` case skipped. The Docker
-recipe below is kept for a clean endpoint; TLS is excluded from the container
-recipe unless certificates are provisioned with it. The commands follow the
-official 7.0 container guide and must be adjusted to the build you actually
-run. Anything not observed on a real server stays unchecked in the tracker.
+`OPENGAUSS_SSLROOTCERT` for the TLS cases. The 2026-12-30 run covered all five
+mode databases: with `enable_thread_pool` temporarily off, 30 of the 31
+`TestLive` functions passed per database and only the opt-in
+`TestLiveClientCertificate` skipped; the 29 core cases (including
+notifications) and the MD5 authentication variant passed. The 2026-12-17 run
+passed 27 of 28 cases per PG/A/B database over `sslmode=require` with the
+server CA; only the thread-pool `TestLiveNotifications` case skipped. All
+temporary server HBA/GUC changes, users and certificates were removed and the
+original configuration restored after the run. The Docker recipe below is kept
+for a clean endpoint; TLS is excluded from the container recipe unless
+certificates are provisioned with it. The commands follow the official 7.0
+container guide and must be adjusted to the build you actually run. Anything
+not observed on a real server stays unchecked in the tracker.
 
 ## Minimum acceptance
 
@@ -97,9 +103,13 @@ docker exec -u omm opengauss-live bash -lc \
   'gsql -d postgres -p 5432 -c "SHOW password_encryption_type;"'
 ```
 
-`2` is SHA256 (request 10), `1` is MD5 (request 5) and `3` is SM3 (request 13)
-on builds that support it. The first live report should use the default;
-record the actual value and the server banner instead of assuming them.
+The GUC values are `0` (MD5), `1` (combined SHA256+MD5), `2` (SHA256) and `3`
+(SM3) on builds that support it. The actual AuthenticationRequest also depends
+on the HBA method: `sha256` requests code 10 for SHA256/combined storage, `md5`
+requests code 5 for MD5/combined storage but code 11 (MD5-SHA256) for SHA256
+storage, and `sm3` requests code 13 for SM3 storage. The first live report
+should use the default; record the GUC, the HBA method, the observed request
+code and the server banner instead of assuming them.
 
 ## 4. Run the live suite
 
@@ -121,8 +131,9 @@ go test -run '^TestLiveFirstMilestone$' -v .
 
 Without TLS, keep `sslmode=disable` and leave `OPENGAUSS_SSLROOTCERT` unset;
 `TestLiveTLS` skips, and the rest of the suite runs unchanged. Run the same
-suite against a PG, A and B database to cover all three modes; the 2026-12-14
-run used `appdb`, `appdb_a` and `appdb_b`. Then run the full suite:
+suite against PG, A, B, C and D databases to cover all five modes; the
+2026-12-30 run used `appdb`, `appdb_a`, `appdb_b`, `appdb_c` and `appdb_d`.
+Then run the full suite:
 
 ```bash
 go test -run '^TestLive' -v .
@@ -130,7 +141,9 @@ go test -run '^TestLive' -v .
 
 The 2026-12-17 release run used `sslmode=require` with
 `OPENGAUSS_SSLROOTCERT` set and an explicit `compatibilityMode` matching each
-database (`PG`, `A`, `B`).
+database (`PG`, `A`, `B`). The 2026-12-30 run used `sslmode=verify-full`,
+explicit `compatibilityMode` values `PG`, `A`, `B`, `C` and `D`, and the same
+TLS root.
 
 `TestLiveMultiVectorSearch` skips itself when the server lacks the vector type,
 and `TestLiveCopyOut` skips when the account cannot create a table. The same
@@ -140,8 +153,12 @@ vector column; `TestLiveAutoVectorTypes` opens a connection with
 `vector_types=auto` and checks the cached probe. `TestLiveTransactionOptions`
 covers isolation and read-only options, `TestLiveCancellation` cancels a
 `pg_sleep` and verifies pool recovery, and `TestLiveModernSQL` exercises JSONB
-path functions plus identity and `ON CONFLICT` where the mode supports them. A
-skip is not a pass; keep the matching feature row open and record the reason.
+path functions plus identity and `ON CONFLICT` where the mode supports them.
+`TestLiveTargetSessionAttrs` reads the server role once and checks that
+`target_session_attrs` accepts the eligible policies and rejects the
+ineligible ones (the single-node 7.0.0 endpoint is a primary read-write
+server). A skip is not a pass; keep the matching feature row open and record
+the reason.
 On a thread-pool server `TestLiveNotifications` skips because `LISTEN` fails
 with SQLSTATE 0A000; on a thread-pool-off server it runs the delivery,
 rollback, commit and UNLISTEN cases. `TestLiveCopyProgress` skips when the
@@ -155,6 +172,26 @@ account lacks replication rights or the build lacks `mppdb_decoding`.
 NULL array, a NULL element through `GenericArray` and an empty array), and
 `TestLiveByteaParameter` writes a raw `[]byte` to a `bytea` column, reads it
 back and checks the hex text a `[]byte` leaves in a `text` column.
+
+### Optional authentication and mTLS cases
+
+Two cases skip in an ordinary run and are enabled by environment variables:
+
+- `TestLiveAuthenticationVariant` reads `OPENGAUSS_AUTH_DSN` for a temporary
+  account that exercises a different authentication exchange and optionally
+  `OPENGAUSS_AUTH_USER` for the expected `SELECT current_user`; it defaults to
+  the DSN user. On 2026-12-30 it passed for code 11 (HBA `md5` with a
+  SHA256-stored user), code 5 (HBA `md5` with combined storage) and code 13
+  (HBA `sm3` with SM3 storage). The request-11 proof uses the server's
+  10000-iteration PBKDF2 default and encoded iteration suffix; request 11 sends
+  no iteration count, so custom per-role counts are not inferable.
+- `TestLiveClientCertificate` reads `OPENGAUSS_MTLS_DSN`, `OPENGAUSS_MTLS_CERT`,
+  `OPENGAUSS_MTLS_KEY` and optionally `OPENGAUSS_MTLS_USER`, with
+  `OPENGAUSS_SSLROOTCERT` as the fallback root CA. It checks that a client
+  certificate authenticates the session and that the same account is rejected
+  without one. On 2026-12-30 it passed with a temporary certificate whose CN
+  matched the temporary account, a `hostssl ... cert` HBA rule and a server
+  signed by the server CA; all were removed afterwards.
 
 ## 5. TLS verification
 
@@ -173,9 +210,13 @@ certificate does not cover). To provision a new endpoint:
    valid for non-TLS evidence and sets the TLS column to "not exercised".
 
 `TestLiveTLS` now also covers inline PEM root, certificate and key material and
-an encrypted `sslkey` unlocked by `sslpassword`. A mutually authenticated
-client-certificate exchange remains open because the test server does not
-request a client certificate.
+an encrypted `sslkey` unlocked by `sslpassword`. Mutual TLS is covered by the
+optional `TestLiveClientCertificate` case described above: set
+`OPENGAUSS_MTLS_DSN` to a `verify-full` DSN for an account whose HBA line uses
+`cert`, point `OPENGAUSS_MTLS_CERT`/`OPENGAUSS_MTLS_KEY` at a certificate whose
+CN matches the account name and is signed by the server CA, and optionally set
+`OPENGAUSS_MTLS_USER`. The test checks the authenticated session and that the
+same account is rejected without a client certificate.
 
 ## 6. Record the result
 
@@ -188,7 +229,7 @@ it:
 | Go and target | Output of `go version`, `<os>/<arch>`, `CGO_ENABLED=0` |
 | Banner | `SELECT version()` verbatim |
 | Edition and mode | Lite/full and compatibility mode |
-| Authentication | SHA256, MD5, SM3 or GSSAPI |
+| Authentication | SHA256, MD5, MD5-SHA256, SM3 or GSSAPI, with HBA method and observed request code |
 | TLS | `verify-full` with the server CA, or `disable` when no TLS material is available |
 | Command | `OPENGAUSS_DSN=... go test -run '^TestLive' -v .` with the password redacted |
 | Results | Which `TestLive*` passed, skipped or failed |
@@ -215,7 +256,16 @@ docker rm -f opengauss-live
   with SQLSTATE 0A000. Set it off and restart (`gs_guc set -D <data dir> -c
   "enable_thread_pool = off"`, then `gs_ctl restart`) to run
   `TestLiveNotifications`; restore it afterwards. The 2026-12-14 run did this
-  and passed the notification cases.
+  and passed the notification cases; the 2026-12-30 run did the same in all
+  five compatibility databases, then restored `enable_thread_pool=on`.
+- **Authentication variants**: temporarily set `password_encryption_type`
+  (0/1/2/3), add the matching HBA rule, reload and create a disposable user;
+  run `TestLiveAuthenticationVariant` with `OPENGAUSS_AUTH_DSN`. Drop the user,
+  restore `pg_hba.conf` and `postgresql.conf`, and restart before recording the
+  default run.
+- **Compatibility databases**: PG, A, B, C and D passed on 2026-12-30. In A, C
+  and D `TestLiveModernSQL` exercises JSONB path functions but skips the
+  identity/`ON CONFLICT` tail; those passed in PG and B.
 - **B mode**: the database rejects double-quoted identifiers. COPY and listener
   helpers write backticks for a name that needs quoting in B mode (or `U&"..."`
   when the name itself contains a backtick), while PG, A, C and D use double

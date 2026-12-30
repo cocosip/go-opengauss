@@ -163,27 +163,55 @@ func md5SHA256Response(r *proto.ReadBuf, password string) ([]byte, error) {
 	return append([]byte(proof), 0), nil
 }
 
-// md5SHA256Proof derives the request-11 proof used when the server stores an
-// MD5-SHA256 verifier. The layout matches the reference JDBC client:
+// md5SHA256Iterations is the PBKDF2 iteration count openGauss uses for its
+// stored SHA-256 password verifier (ITERATION_COUNT in libpq/sha2.h). Request
+// 11 does not send the count, so the client must assume the server default.
+const md5SHA256Iterations = 10000
+
+// encodeIteration reproduces openGauss encode_iteration: the decimal digits of
+// the count are added to a fixed 11-byte base string and stored as a suffix of
+// the SHA-256 password. The server includes that suffix in the stored
+// verifier, so request 11 must hash it as part of the salt/key string.
+func encodeIteration(count int) string {
+	const base = "ecdfdcefade"
+	out := make([]byte, len(base))
+	for i := range out {
+		out[i] = base[i] + byte(count%10)
+		count /= 10
+	}
+	return string(out)
+}
+
+// md5SHA256Proof derives the request-11 proof used when the HBA entry asks for
+// MD5 but the role stores a SHA-256 verifier. openGauss crypt_verify hashes the
+// stored value after its "sha256" prefix, i.e.
 //
-//	K = PBKDF2-HMAC-SHA1(password, random64code, 2048, 32)
-//	proof = MD5(random64code + hex(HMAC-SHA256(K, "Sever Key")) +
-//	            hex(SHA256(HMAC-SHA256(K, "Client Key"))) + md5Salt)
+//	salt + hex(serverKey) + hex(storedKey) + encode_iteration(10000)
+//
+// followed by the 4-byte MD5 salt, so the proof is:
+//
+//	K = PBKDF2-HMAC-SHA1(password, salt, 10000, 32)
+//	proof = "md5" + MD5(salt + hex(HMAC-SHA256(K, "Sever Key")) +
+//	                    hex(SHA256(HMAC-SHA256(K, "Client Key"))) +
+//	                    encode_iteration(10000) + md5Salt)
 //
 // "Sever Key" is the server's misspelling and stays as it is on the wire.
+// Older/Lite servers that use 2048 iterations cannot be distinguished from the
+// request alone; the current openGauss server uses the 10000 default.
 func md5SHA256Proof(password, random64code string, salt []byte) (string, error) {
 	random32code, err := hex.DecodeString(random64code)
 	if err != nil {
 		return "", fmt.Errorf("invalid random64code %q: %w", random64code, err)
 	}
-	key, err := pbkdf2.Key(sha1.New, password, random32code, 2048, sha256.Size)
+	key, err := pbkdf2.Key(sha1.New, password, random32code, md5SHA256Iterations, sha256.Size)
 	if err != nil {
 		return "", fmt.Errorf("derive MD5-SHA256 authentication key: %w", err)
 	}
 	serverKey := hmacSHA256(key, []byte("Sever Key"))
 	clientKey := hmacSHA256(key, []byte("Client Key"))
 	storedKey := sha256.Sum256(clientKey)
-	encoded := random64code + hex.EncodeToString(serverKey) + hex.EncodeToString(storedKey[:])
+	encoded := random64code + hex.EncodeToString(serverKey) + hex.EncodeToString(storedKey[:]) +
+		encodeIteration(md5SHA256Iterations)
 	sum := md5.Sum(append([]byte(encoded), salt...))
 	return "md5" + hex.EncodeToString(sum[:]), nil
 }

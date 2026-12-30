@@ -144,3 +144,116 @@ func TestReadMessageTruncated(t *testing.T) {
 		t.Errorf("error = %v, want an unexpected-EOF cause", err)
 	}
 }
+
+func TestMessageWriterEncodesEveryField(t *testing.T) {
+	w := NewMessageWriter(MsgBind)
+	w.Byte(0x7f)
+	w.Int16(-2)
+	w.Int32(0x01020304)
+	w.Bytes([]byte{0xaa, 0xbb})
+	w.String("hi")
+	frame := w.Finish()
+	want := []byte{
+		MsgBind, 0, 0, 0, 16,
+		0x7f,
+		0xff, 0xfe,
+		0x01, 0x02, 0x03, 0x04,
+		0xaa, 0xbb,
+		'h', 'i', 0,
+	}
+	if !bytes.Equal(frame, want) {
+		t.Fatalf("frame = %v, want %v", frame, want)
+	}
+}
+
+func TestReadBufReadsEveryField(t *testing.T) {
+	r := &ReadBuf{B: []byte{
+		0x7f,
+		0xff, 0xfe,
+		0x01, 0x02, 0x03, 0x04,
+		0xaa, 0xbb,
+		'h', 'i', 0,
+	}}
+	if got := r.Byte(); got != 0x7f {
+		t.Errorf("Byte = %#x, want 0x7f", got)
+	}
+	if got := r.Int16(); got != -2 {
+		t.Errorf("Int16 = %d, want -2", got)
+	}
+	if got := r.Int32(); got != 0x01020304 {
+		t.Errorf("Int32 = %d, want 0x01020304", got)
+	}
+	if got := r.Bytes(2); !bytes.Equal(got, []byte{0xaa, 0xbb}) {
+		t.Errorf("Bytes = %x, want aabb", got)
+	}
+	if got := r.String(); got != "hi" {
+		t.Errorf("String = %q, want hi", got)
+	}
+	if r.Err != nil {
+		t.Errorf("unexpected error: %v", r.Err)
+	}
+	if r.Remaining() != 0 {
+		t.Errorf("Remaining = %d, want 0", r.Remaining())
+	}
+	if got := r.String(); got != "" || r.Err != ErrMalformedMessage {
+		t.Errorf("String past end = %q, %v; want empty and the sticky error", got, r.Err)
+	}
+	// Every accessor is a no-op once the sticky error is set.
+	if got := r.Byte(); got != 0 {
+		t.Errorf("Byte after error = %d, want 0", got)
+	}
+	if got := r.Int16(); got != 0 {
+		t.Errorf("Int16 after error = %d, want 0", got)
+	}
+	if got := r.Int32(); got != 0 {
+		t.Errorf("Int32 after error = %d, want 0", got)
+	}
+	if got := r.Bytes(0); got != nil {
+		t.Errorf("Bytes after error = %v, want nil", got)
+	}
+}
+
+func TestReadBufTruncatedAccessors(t *testing.T) {
+	tests := []struct {
+		name string
+		buf  []byte
+		read func(*ReadBuf)
+	}{
+		{"byte", nil, func(r *ReadBuf) { r.Byte() }},
+		{"int16", []byte{0x01}, func(r *ReadBuf) { r.Int16() }},
+		{"int32", []byte{0x01, 0x02, 0x03}, func(r *ReadBuf) { r.Int32() }},
+		{"bytes negative", []byte{1}, func(r *ReadBuf) { r.Bytes(-1) }},
+		{"bytes short", []byte{1}, func(r *ReadBuf) { r.Bytes(2) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &ReadBuf{B: tc.buf}
+			tc.read(r)
+			if r.Err != ErrMalformedMessage {
+				t.Errorf("Err = %v, want ErrMalformedMessage", r.Err)
+			}
+		})
+	}
+}
+
+func TestReadMessageEmptyHeaderAndZeroBody(t *testing.T) {
+	typ, body, err := ReadMessage(bufio.NewReader(bytes.NewReader(nil)))
+	if err != io.EOF || typ != 0 || body != nil {
+		t.Errorf("empty input = %q, %v, %v; want EOF", typ, body, err)
+	}
+
+	typ, body, err = ReadMessage(bufio.NewReader(bytes.NewReader([]byte{'Z', 0, 0, 0, 4})))
+	if err != nil || typ != 'Z' || len(body) != 0 {
+		t.Errorf("zero-body message = %q, %v, %v; want Z with an empty body", typ, body, err)
+	}
+}
+
+func TestReadMessageRejectsOversizedBody(t *testing.T) {
+	// bodyLen = MaxMessageSize + 1; the length field includes its own 4 bytes.
+	length := uint32(MaxMessageSize + 1 + 4)
+	frame := []byte{'Z', byte(length >> 24), byte(length >> 16), byte(length >> 8), byte(length)}
+	_, _, err := ReadMessage(bufio.NewReader(bytes.NewReader(frame)))
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("oversized message error = %v, want a too-large error", err)
+	}
+}

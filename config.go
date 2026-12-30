@@ -214,13 +214,18 @@ type Config struct {
 	SSLRootCert   string
 	SSLClientCert string
 	SSLClientKey  string
+	// SSLPassword decrypts an encrypted sslkey PEM block. It is never included
+	// in errors or Config.String.
+	SSLPassword string
 	// SSLInline treats the value of sslcert, sslkey and sslrootcert as PEM
 	// data instead of a file path.
 	SSLInline      bool
 	ConnectTimeout time.Duration
-	// sslPassword decrypts an encrypted sslkey PEM block. It is never included
-	// in errors or Config.String.
-	sslPassword string
+	// Passfile is the path to a libpq-compatible password file. An empty value
+	// uses the libpq default location. An explicit non-empty path must be
+	// readable; each target is matched against its own entry when no explicit
+	// Password applies.
+	Passfile string
 	// ApplicationName is sent in the startup packet as application_name after
 	// resolving fallback_application_name and PGAPPNAME. An empty value means
 	// the parameter is omitted.
@@ -271,14 +276,16 @@ type Config struct {
 	// concrete mode is checked against the server report.
 	CompatibilityMode CompatibilityMode
 
-	// passfile and passfileExplicit remember where a missing password may be
-	// resolved, so each target can be matched against its own entry.
-	passfile         string
+	// passfileExplicit remembers that Passfile came from the caller, so a
+	// missing file is an error instead of silently ignored.
 	passfileExplicit bool
 
 	// passwordSet records that the application supplied the password, which
 	// therefore applies to every target instead of being looked up per host.
 	passwordSet bool
+	// passwordFromPassfile records that Password was filled by the passfile
+	// lookup, so copying the Config preserves the per-target lookup.
+	passwordFromPassfile bool
 
 	// tlsConfig is prepared once by NewConnector, so certificate files are
 	// validated before any connection attempt. It is nil for sslmode=disable.
@@ -312,7 +319,7 @@ func (c *Config) passwordForTarget(target Target) (string, error) {
 	if c.passwordSet {
 		return c.Password, nil
 	}
-	return lookupPassfile(c.passfile, c.passfileExplicit, target, c.Database, c.User)
+	return lookupPassfile(c.Passfile, c.passfileExplicit, target, c.Database, c.User)
 }
 
 const defaultPort = 5432
@@ -387,16 +394,17 @@ func parseConfig(dsn string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.passfile = passfile
+	cfg.Passfile = passfile
 	cfg.passfileExplicit = passfileSet && passfile != ""
 	if !cfg.passwordSet {
 		// Resolve the first target now so local configuration errors surface
 		// at construction; each target still resolves its own entry.
-		password, err := lookupPassfile(cfg.passfile, cfg.passfileExplicit, cfg.Targets[0], cfg.Database, cfg.User)
+		password, err := lookupPassfile(cfg.Passfile, cfg.passfileExplicit, cfg.Targets[0], cfg.Database, cfg.User)
 		if err != nil {
 			return nil, err
 		}
 		cfg.Password = password
+		cfg.passwordFromPassfile = password != ""
 	}
 	return cfg, nil
 }
@@ -782,7 +790,7 @@ func newConfig(values map[string]string) (*Config, error) {
 				return nil, fmt.Errorf("opengauss: invalid sslinline %q: use true or false", value)
 			}
 		case "sslpassword":
-			cfg.sslPassword = value
+			cfg.SSLPassword = value
 		case "connect_timeout":
 			seconds, err := strconv.Atoi(value)
 			if err != nil || seconds < 0 {
@@ -840,6 +848,9 @@ func (c *Config) normalize(hostValue string, hostSet bool, portValue string, por
 	}
 	if c.compatibilityPin == nil {
 		c.compatibilityPin = &compatibilityPin{}
+	}
+	if c.Passfile != "" {
+		c.passfileExplicit = true
 	}
 	if err := c.checkTextFields(); err != nil {
 		return err
@@ -914,7 +925,7 @@ func (c *Config) normalize(hostValue string, hostSet bool, portValue string, por
 	// A password the application supplied applies to every target. The DSN
 	// parser records the same state; a password that a passfile supplied leaves
 	// the per-target lookup in place.
-	if c.Password != "" && c.passfile == "" {
+	if c.Password != "" && !c.passwordFromPassfile {
 		c.passwordSet = true
 	}
 	return nil
@@ -937,6 +948,8 @@ func (c *Config) checkTextFields() error {
 		{"sslrootcert", c.SSLRootCert},
 		{"sslcert", c.SSLClientCert},
 		{"sslkey", c.SSLClientKey},
+		{"sslpassword", c.SSLPassword},
+		{"passfile", c.Passfile},
 	}
 	for _, field := range fields {
 		if strings.IndexByte(field.value, 0) >= 0 {

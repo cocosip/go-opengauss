@@ -56,7 +56,9 @@ func ParseDSN(dsn string) (*Config, error) {
 // into Targets. A Config returned by ParseDSN can be adjusted and passed back,
 // because its unexported parser state travels with the value. A non-empty
 // Password applies to every target, as a non-empty password parameter does. A
-// custom dialer is not part of the Config; use NewConnectorWithDialer for that.
+// non-empty Passfile is validated against the first target at construction, and
+// SSLPassword decrypts an encrypted SSLClientKey. A custom dialer is not part
+// of the Config; use NewConnectorWithDialer for that.
 func NewConnectorFromConfig(cfg Config) (*Connector, error) {
 	port := ""
 	portSet := cfg.Port != 0
@@ -65,6 +67,14 @@ func NewConnectorFromConfig(cfg Config) (*Connector, error) {
 	}
 	if err := cfg.normalize(cfg.Host, cfg.Host != "", port, portSet, ""); err != nil {
 		return nil, err
+	}
+	if !cfg.passwordSet && !cfg.passwordFromPassfile && cfg.Passfile != "" {
+		password, err := lookupPassfile(cfg.Passfile, cfg.passfileExplicit, cfg.Targets[0], cfg.Database, cfg.User)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Password = password
+		cfg.passwordFromPassfile = password != ""
 	}
 	return buildConnector(&cfg)
 }

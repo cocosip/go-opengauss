@@ -4,6 +4,50 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
+## Unreleased
+
+### Added
+
+- **Structured `Config` fields for passfile and encrypted keys.** `Config.Passfile`
+  and `Config.SSLPassword` are exported, so `NewConnectorFromConfig` can now
+  express the same passfile and RFC 1423 encrypted `sslkey` settings that the
+  DSN parser accepts. An explicit non-empty `Passfile` is validated against the
+  first target at construction, while an explicit `Password` keeps precedence.
+- **Test coverage for the remaining documented surfaces.** Added fake-peer
+  tests for `CreateLogicalSlot`, `DropLogicalSlot`, `ReadLogicalChanges` and
+  `PeekLogicalChanges` (validation, query/args, scan, rows and server errors),
+  an isolated subprocess test for `EnableInfinityTs` decode/encode mapping, a
+  live `TestLiveTargetSessionAttrs` case, direct tests for the legacy
+  `driver.Driver`/`driver.Conn`/`driver.Stmt`/`copyStmt` methods, logging
+  failure paths with SQLSTATE and no SQL text, and stronger `internal/proto`
+  and `hstore` edge coverage. The full `TestLive` suite now has 31 functions:
+  29 core cases plus the opt-in `TestLiveAuthenticationVariant` and
+  `TestLiveClientCertificate` cases, which skip unless their environment
+  variables are set.
+
+### Fixed
+
+- **MD5-SHA256 (request 11) authentication against openGauss 7.0.0.** Request
+  11 carries no iteration count; the server verifies the proof against the
+  stored SHA-256 value, which uses the 10000-iteration PBKDF2 default and an
+  11-byte encoded iteration suffix. The driver now derives the key with 10000
+  iterations and appends `encode_iteration(10000)` before the MD5 salt, as
+  `crypt.cpp`/`sha2.cpp` do. Live-verified by
+  `TestLiveAuthenticationVariant` using a temporary md5-HBA user; custom
+  per-role iteration counts and Lite's 2048-iteration variant are not
+  inferable from request 11 and remain untested.
+
+### Documentation
+
+- Updated the live acceptance record and feature matrix: single-node
+  `target_session_attrs` is now live-covered by `TestLiveTargetSessionAttrs`;
+  primary/standby HA endpoints remain open. The 2026-12-30 run also recorded
+  the full `TestLive` suite in PG, A, B, C and D databases, the MD5,
+  SHA256, MD5-SHA256 and SM3 authentication variants, mutual-TLS client
+  certificates and notifications with `enable_thread_pool=off`. The temporary
+  HBA/GUC changes and users/certificates were removed and the original
+  configuration was restored.
+
 ## v0.4.0 — 2026-12-22
 
 ### Changed
@@ -152,8 +196,10 @@ timestamp helpers and B-mode quoted identifiers.
 - **hstore and NullTime.** The `hstore` subpackage adds `hstore.Hstore` for
   the hstore text form, and `NullTime` is a nullable `time.Time`.
   `EnableInfinityTs`, `FormatTimestamp` and `ParseTimestamp` cover infinity
-  timestamp mapping and the server timestamp text format. Covered by the
-  package tests, `TestLiveHstore` (PG, A, B) and `TestLiveNullTime`.
+  timestamp mapping and the server timestamp text format. The infinity
+  mapping's decode/encode coverage was completed by a subprocess test in the
+  Unreleased section; `TestLiveHstore` (PG, A, B) and `TestLiveNullTime`
+  cover the live paths.
 - **TLS inline material.** `TestLiveTLS` now covers inline PEM root,
   certificate and key material plus an encrypted key unlocked by
   `sslpassword`, and rejects a wrong password.

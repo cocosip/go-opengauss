@@ -583,7 +583,7 @@ func TestMD5SHA256Authentication(t *testing.T) {
 		s.readStartup()
 		s.sendAuthenticationMD5SHA256("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", []byte{1, 2, 3, 4})
 		proof := s.expectPassword()
-		if want := "md5decfe7602711422c70372aeb7e53e4ab\x00"; string(proof) != want {
+		if want := "md5eac6201f3f1c8bfefaf5fa0fa8e6e184\x00"; string(proof) != want {
 			s.fail("MD5-SHA256 proof = %q, want %q", proof, want)
 		}
 		s.sendAuthenticationOK()

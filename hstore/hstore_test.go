@@ -69,3 +69,47 @@ func TestValueReturnsString(t *testing.T) {
 		t.Fatalf("Value = %q, want a=>1", value)
 	}
 }
+
+func TestScanUnquotedAtomsWhitespaceAndDuplicates(t *testing.T) {
+	text := " a => 1 ,\n\tb=>NULL, c => d=e, \"a\" => \"2\", \"\" => \"\" "
+	var h Hstore
+	if err := h.Scan(text); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	want := map[string]sql.NullString{
+		"a": {String: "2", Valid: true},
+		"b": {},
+		"c": {String: "d=e", Valid: true},
+		"":  {String: "", Valid: true},
+	}
+	if !reflect.DeepEqual(h.Map, want) {
+		t.Fatalf("Map = %#v, want %#v", h.Map, want)
+	}
+
+	// []byte input takes the same path as string input.
+	var fromBytes Hstore
+	if err := fromBytes.Scan([]byte(`"k"=>"v"`)); err != nil {
+		t.Fatalf("Scan []byte: %v", err)
+	}
+	if !reflect.DeepEqual(fromBytes.Map, map[string]sql.NullString{"k": {String: "v", Valid: true}}) {
+		t.Fatalf("Map from []byte = %#v", fromBytes.Map)
+	}
+}
+
+func TestScanRejectsWrongTypeAndMalformedBodies(t *testing.T) {
+	var h Hstore
+	if err := h.Scan(42); err == nil || !strings.Contains(err.Error(), "cannot scan int") {
+		t.Errorf("Scan(int) error = %v, want a type error", err)
+	}
+	for _, text := range []string{
+		`"a"=>"b" trailing`,
+		`"a" "b"`,
+		`"a"=>"trailing\`,
+		`"a"=>"unterminated`,
+	} {
+		var scanned Hstore
+		if err := scanned.Scan(text); err == nil {
+			t.Errorf("Scan(%q) accepted malformed hstore", text)
+		}
+	}
+}

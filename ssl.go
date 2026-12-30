@@ -127,7 +127,7 @@ func (c *Config) buildTLSConfig() (*tls.Config, error) {
 				return nil, fmt.Errorf("opengauss: read sslkey: %w", err)
 			}
 		}
-		keyPEM, err := decryptSSLKey(keyPEM, c.sslPassword)
+		keyPEM, err := decryptSSLKey(keyPEM, c.SSLPassword)
 		if err != nil {
 			return nil, err
 		}

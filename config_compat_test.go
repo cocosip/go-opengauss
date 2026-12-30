@@ -471,8 +471,8 @@ func TestClientCertificateParameters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig: %v", err)
 	}
-	if !cfg.SSLInline || cfg.sslPassword != "secret" {
-		t.Errorf("inline/password settings = %t, %q", cfg.SSLInline, cfg.sslPassword)
+	if !cfg.SSLInline || cfg.SSLPassword != "secret" {
+		t.Errorf("inline/password settings = %t, %q", cfg.SSLInline, cfg.SSLPassword)
 	}
 
 	certPEM, keyPEM := newTestCertificatePEM(t, []string{"db.example.com"}, nil)
@@ -505,5 +505,71 @@ func TestConnectorRejectsUnreadableClientKey(t *testing.T) {
 	_, err := NewConnector("user=alice sslmode=require sslcert=" + filepath.ToSlash(certFile) + " sslkey=" + filepath.ToSlash(missingKey))
 	if err == nil || !strings.Contains(err.Error(), "sslkey") {
 		t.Errorf("error = %v, want a client certificate error", err)
+	}
+}
+
+func TestNewConnectorFromConfigUsesExportedPassfile(t *testing.T) {
+	clearPGEnvironment(t)
+	passfile := writeConfigFile(t, "pgpass",
+		"127.0.0.1:5432:app:alice:filepass\n127.0.0.1:5433:app:alice:otherpass\n")
+	path := filepath.ToSlash(passfile)
+
+	connector, err := NewConnectorFromConfig(Config{
+		Host:     "127.0.0.1",
+		Port:     5432,
+		User:     "alice",
+		Database: "app",
+		Passfile: path,
+	})
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig: %v", err)
+	}
+	cfg := connector.config
+	if cfg.Passfile != path || cfg.Password != "filepass" {
+		t.Errorf("passfile/password = %q/%q, want %q/filepass", cfg.Passfile, cfg.Password, path)
+	}
+	if cfg.passwordSet || !cfg.passwordFromPassfile {
+		t.Errorf("password state = set %v, fromPassfile %v; want false/true", cfg.passwordSet, cfg.passwordFromPassfile)
+	}
+	if password, err := cfg.passwordForTarget(Target{Host: "127.0.0.1", Port: 5433}); err != nil || password != "otherpass" {
+		t.Errorf("second target password = %q, %v; want otherpass", password, err)
+	}
+
+	// An explicit Password still takes precedence over the passfile.
+	explicit, err := NewConnectorFromConfig(Config{
+		Host:     "127.0.0.1",
+		Port:     5432,
+		User:     "alice",
+		Database: "app",
+		Password: "explicit",
+		Passfile: path,
+	})
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig with explicit password: %v", err)
+	}
+	if !explicit.config.passwordSet || explicit.config.Password != "explicit" {
+		t.Errorf("explicit password state = set %v, %q; want true/explicit",
+			explicit.config.passwordSet, explicit.config.Password)
+	}
+
+	// An explicit missing passfile fails at construction like ParseDSN.
+	missing := filepath.ToSlash(filepath.Join(t.TempDir(), "missing.pgpass"))
+	if _, err := NewConnectorFromConfig(Config{
+		Host: "127.0.0.1", User: "alice", Database: "app", Passfile: missing,
+	}); err == nil || !strings.Contains(err.Error(), "passfile") {
+		t.Errorf("missing explicit passfile error = %v, want a passfile error", err)
+	}
+
+	// A Config from ParseDSN keeps its per-target passfile lookup when rebuilt.
+	parsed, err := ParseDSN("host=127.0.0.1,127.0.0.1 port=5432,5433 dbname=app user=alice passfile=" + path)
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	rebuilt, err := NewConnectorFromConfig(*parsed)
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig from ParseDSN: %v", err)
+	}
+	if password, err := rebuilt.config.passwordForTarget(Target{Host: "127.0.0.1", Port: 5433}); err != nil || password != "otherpass" {
+		t.Errorf("rebuilt second target password = %q, %v; want otherpass", password, err)
 	}
 }

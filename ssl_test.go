@@ -153,20 +153,46 @@ func TestEncryptedClientKey(t *testing.T) {
 		SSLInline:     true,
 		SSLClientCert: string(certPEM),
 		SSLClientKey:  string(encryptedPEM),
-		sslPassword:   "secret",
+		SSLPassword:   "secret",
 	}
 	if _, err := cfg.buildTLSConfig(); err != nil {
 		t.Fatalf("buildTLSConfig with the correct password: %v", err)
 	}
 
-	cfg.sslPassword = "wrong"
+	cfg.SSLPassword = "wrong"
 	if _, err := cfg.buildTLSConfig(); err == nil || !strings.Contains(err.Error(), "sslpassword") {
 		t.Errorf("wrong password error = %v", err)
 	}
 
-	cfg.sslPassword = ""
+	cfg.SSLPassword = ""
 	if _, err := cfg.buildTLSConfig(); err == nil || !strings.Contains(err.Error(), "sslpassword") {
 		t.Errorf("missing password error = %v", err)
+	}
+
+	// The structured constructor accepts the same encrypted key settings.
+	connector, err := NewConnectorFromConfig(Config{
+		User:          "alice",
+		SSLMode:       SSLModeRequire,
+		SSLInline:     true,
+		SSLClientCert: string(certPEM),
+		SSLClientKey:  string(encryptedPEM),
+		SSLPassword:   "secret",
+	})
+	if err != nil {
+		t.Fatalf("NewConnectorFromConfig with an encrypted key: %v", err)
+	}
+	if connector.config.SSLPassword != "secret" {
+		t.Errorf("SSLPassword = %q, want secret", connector.config.SSLPassword)
+	}
+	if _, err := NewConnectorFromConfig(Config{
+		User:          "alice",
+		SSLMode:       SSLModeRequire,
+		SSLInline:     true,
+		SSLClientCert: string(certPEM),
+		SSLClientKey:  string(encryptedPEM),
+		SSLPassword:   "wrong",
+	}); err == nil || !strings.Contains(err.Error(), "sslpassword") {
+		t.Errorf("wrong SSLPassword error = %v", err)
 	}
 }
 

@@ -109,9 +109,12 @@ func TestMD5SHA256ProofKnownAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("md5SHA256Proof: %v", err)
 	}
-	const want = "md5decfe7602711422c70372aeb7e53e4ab"
+	const want = "md5eac6201f3f1c8bfefaf5fa0fa8e6e184"
 	if got != want {
 		t.Errorf("proof = %s, want %s", got, want)
+	}
+	if encoded := encodeIteration(10000); encoded != "ecdfecefade" {
+		t.Errorf("encodeIteration(10000) = %q, want ecdfecefade", encoded)
 	}
 }
 
@@ -222,7 +225,7 @@ func TestAuthResponseMD5SHA256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Response: %v", err)
 	}
-	if want := "md5decfe7602711422c70372aeb7e53e4ab\x00"; string(payload) != want {
+	if want := "md5eac6201f3f1c8bfefaf5fa0fa8e6e184\x00"; string(payload) != want {
 		t.Errorf("payload = %q, want %q", payload, want)
 	}
 }

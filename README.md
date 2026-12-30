@@ -9,10 +9,14 @@ Implementation and offline protocol tests are complete for the features below,
 including the SQL compatibility mode declaration (`Config.CompatibilityMode` and
 `compatibilityMode`) and mode-aware quoted identifiers (`CopyIn` and `Listener`,
 using backticks in B mode or `U&"..."` when a B-mode name contains a backtick).
-Live acceptance covers openGauss 7.0.0 in the PG, A and B compatibility modes.
-On 2026-12-17 the 28-case live suite ran in all three mode databases over
-`sslmode=require` with the server CA: 27 passed per database and only the
-thread-pool `TestLiveNotifications` case skipped. 5.x/6.x builds, C/D modes and
+Live acceptance covers openGauss 7.0.0 in the PG, A, B, C and D compatibility
+modes. On 2026-12-30 the 31-function live suite (29 core cases plus two opt-in
+authentication and client-certificate cases) ran in all five mode databases
+over `sslmode=verify-full` with the server CA: with the thread pool temporarily
+off, 30 passed per database and only the opt-in client-certificate case
+skipped. The core cases include notifications; MD5, MD5-SHA256 and SM3
+authentication and mutual TLS also passed with temporary server accounts and
+certificates, and the original configuration was restored. 5.x/6.x builds and
 HA remain open; thread-pool mode rejects LISTEN. See
 [docs/development-progress.md](docs/development-progress.md) for the exact
 acceptance state, [docs/feature-matrix.md](docs/feature-matrix.md) for the
@@ -91,7 +95,9 @@ log.Printf("connecting as %s to %s", cfg.User, cfg.Database)
 
 When the settings already exist as a struct, `NewConnectorFromConfig` builds the
 Connector without rendering a DSN. It applies the same defaults and checks as
-`ParseDSN`, and loads local TLS material the same way as `NewConnector`:
+`ParseDSN`, and loads local TLS material the same way as `NewConnector`. The
+structured `Config` also exposes `Passfile` and `SSLPassword`, so a passfile
+lookup and an encrypted `sslkey` can be configured without a DSN:
 
 ```go
 connector, err := opengauss.NewConnectorFromConfig(opengauss.Config{
@@ -281,11 +287,12 @@ Capabilities that differ are probed from the server:
   available, unavailable or unknown with evidence, cached per physical session;
 - new SQL is passed through, and the server decides whether it can run it.
 
-Live evidence currently covers 7.0.0 in PG, A and B compatibility modes,
-including TLS `verify-full` and `sslmode=require` with the server CA, logical
-decoding, COPY progress and the 2026-12-17 full suite. 5.x and 6.x runs still
-need their own endpoints; a 6.x dataVec build may use OIDs other than the 7.x
-kernel types, which the catalog probe handles.
+Live evidence currently covers 7.0.0 in PG, A, B, C and D compatibility modes,
+including TLS `verify-full` and `sslmode=require` with the server CA, mutual
+TLS, MD5/SHA256/MD5-SHA256/SM3 authentication, logical decoding, COPY progress,
+notifications with the thread pool temporarily off, and the 2026-12-30 full
+suite. 5.x and 6.x runs still need their own endpoints; a 6.x dataVec build may
+use OIDs other than the 7.x kernel types, which the catalog probe handles.
 
 ## Features
 
@@ -402,16 +409,21 @@ db := sql.OpenDB(connector)
 
 ## Limits
 
-- One live server build (7.0.0) has been recorded, in PG, A and B modes; 5.x,
-  6.x, the C and D modes, HA and a thread-pool-off restart still need live
-  evidence.
+- One live server build (7.0.0) has been recorded, in PG, A, B, C and D modes;
+  5.x, 6.x and HA still need live evidence.
 - Live TLS now covers `sslmode=require`, `verify-full` against the server CA, a
   `RegisterTLSConfig` policy, an unrelated-root-pool failure and a mismatched
   host name (2026-12-14), plus inline PEM material and an encrypted
-  `sslkey`/`sslpassword` (2026-12-15). A mutually authenticated
-  client-certificate exchange remains unmeasured because the test server does
-  not request a client certificate. See the
+  `sslkey`/`sslpassword` (2026-12-15). Mutual TLS is live-covered by the opt-in
+  `TestLiveClientCertificate` case (2026-12-30, temporary CA-signed client
+  certificate and `cert` HBA rule; a connection without the certificate is
+  rejected). See the
   [open items](docs/development-progress.md#open-items).
+- `MD5-SHA256` authentication (request 11) carries no iteration count on the
+  wire, so the driver uses the openGauss 7.0.0 default of 10000 PBKDF2
+  iterations plus the stored encoded iteration suffix. Accounts using a custom
+  per-role iteration count, or a Lite build's 2048-iteration variant, are not
+  distinguished by request 11.
 - `Config.PreparedBinaryResults` opts prepared statements into the server's
   binary result format for int2/int4/int8, bytea and uuid; unsupported types
   and one-shot queries stay text. The decoded Go values match the text path.
@@ -428,7 +440,7 @@ db := sql.OpenDB(connector)
   add that fixed per-second load, and the behaviour with the thread pool
   enabled is a server restriction: `LISTEN` fails with SQLSTATE 0A000, so a
   listener needs `enable_thread_pool=off`; that path passed live on
-  2026-12-14.
+  2026-12-14 and in all five compatibility databases on 2026-12-30.
 - Closing a `COPY ... TO STDOUT` reader before the end reads and discards the
   remaining data so the transaction stays usable; only a context cancel stops
   the server early.
@@ -468,14 +480,20 @@ golangci-lint run ./...
 
 The live acceptance suite runs against a disposable database when
 `OPENGAUSS_DSN` is set; set `OPENGAUSS_SSLROOTCERT` to the server CA for
-`TestLiveTLS`. The recorded 7.0.0 passes cover PG, A and B compatibility modes;
-5.x and 6.x still need their own endpoints. A thread-pool server rejects
+`TestLiveTLS`. The recorded 7.0.0 passes cover PG, A, B, C and D compatibility
+modes; 5.x and 6.x still need their own endpoints. A thread-pool server rejects
 `LISTEN`, so `TestLiveNotifications` skips there and a test that skips is not a
-pass. The live account must be able to create tables (and, for the function
-example, functions) in `public`: an openGauss database owner may still lack
-`CREATE` on the `public` schema and function creation in `public` needs
-`sysadmin`. When the server is reachable only through a tunnel, forward a local
-port to it and point the DSN at the forward.
+pass. Two optional cases run only when their variables are set:
+`TestLiveAuthenticationVariant` uses `OPENGAUSS_AUTH_DSN` (and optionally
+`OPENGAUSS_AUTH_USER`) for a temporary account with a different authentication
+exchange, and `TestLiveClientCertificate` uses `OPENGAUSS_MTLS_DSN`,
+`OPENGAUSS_MTLS_CERT`, `OPENGAUSS_MTLS_KEY` (and optionally
+`OPENGAUSS_MTLS_USER`) for a temporary `cert`-HBA account. The live account
+must be able to create tables (and, for the function example, functions) in
+`public`: an openGauss database owner may still lack `CREATE` on the `public`
+schema and function creation in `public` needs `sysadmin`. When the server is
+reachable only through a tunnel, forward a local port to it and point the DSN
+at the forward.
 
 ```sh
 OPENGAUSS_DSN="host=... user=... password=... dbname=..." \
