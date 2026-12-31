@@ -18,8 +18,8 @@ skipped. The core cases include notifications; MD5, MD5-SHA256 and SM3
 authentication and mutual TLS also passed with temporary server accounts and
 certificates, and the original configuration was restored. 5.x/6.x builds and
 HA remain open; thread-pool mode rejects LISTEN. See
-[docs/development-progress.md](docs/development-progress.md) for the exact
-acceptance state, [docs/feature-matrix.md](docs/feature-matrix.md) for the
+[docs/live-acceptance.md](docs/live-acceptance.md) for the runbook and exact
+acceptance record, [docs/feature-matrix.md](docs/feature-matrix.md) for the
 feature matrix, and [docs/changelog.md](docs/changelog.md) for release history.
 
 ## Requirements
@@ -418,7 +418,7 @@ db := sql.OpenDB(connector)
   `TestLiveClientCertificate` case (2026-12-30, temporary CA-signed client
   certificate and `cert` HBA rule; a connection without the certificate is
   rejected). See the
-  [open items](docs/development-progress.md#open-items).
+  [open coverage](docs/live-acceptance.md#open-coverage).
 - `MD5-SHA256` authentication (request 11) carries no iteration count on the
   wire, so the driver uses the openGauss 7.0.0 default of 10000 PBKDF2
   iterations plus the stored encoded iteration suffix. Accounts using a custom
@@ -505,8 +505,8 @@ go test -run '^TestLive' -v ./...
 
 - [Driver design and public contract](docs/driver-design.md)
 - [Feature matrix, live evidence and F13 research](docs/feature-matrix.md)
-- [Development tracker and release checks](docs/development-progress.md)
-- [Live acceptance runbook](docs/live-acceptance.md)
+- [Live acceptance runbook, result record and open coverage](docs/live-acceptance.md)
+- [Changelog and release history](docs/changelog.md)
 
 ## License
 

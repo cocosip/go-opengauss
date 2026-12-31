@@ -1,8 +1,8 @@
 # Live acceptance runbook
 
 This runbook provisions a disposable openGauss endpoint and records the live
-evidence that [development-progress.md](development-progress.md) requires. It
-was executed against the 172.16.2.101 single-node environment in PG, A, B, C
+evidence cited by the README, feature matrix and changelog. It was executed
+against the 172.16.2.101 single-node environment in PG, A, B, C
 and D modes. That environment runs openGauss 7.0.0 with `ssl=on`,
 `enable_thread_pool=on` and `wal_level=logical`, and needs
 `OPENGAUSS_SSLROOTCERT` for the TLS cases. The 2026-12-30 run covered all five
@@ -17,7 +17,7 @@ original configuration restored after the run. The Docker recipe below is kept
 for a clean endpoint; TLS is excluded from the container recipe unless
 certificates are provisioned with it. The commands follow the official 7.0
 container guide and must be adjusted to the build you actually run. Anything
-not observed on a real server stays unchecked in the tracker.
+not observed on a real server stays listed under Open coverage below.
 
 ## Minimum acceptance
 
@@ -220,8 +220,8 @@ same account is rejected without a client certificate.
 
 ## 6. Record the result
 
-Append one row per server build to the tracker, with enough detail to reproduce
-it:
+Append one row per server build to the Result record below, with enough detail
+to reproduce it:
 
 | Field | Example |
 | --- | --- |
@@ -235,9 +235,30 @@ it:
 | Results | Which `TestLive*` passed, skipped or failed |
 | Notes | Extensions, missing privileges, certificate caveats |
 
-Mark a tracker box only when its acceptance conditions are actually observed.
-An offline suite, a cross-build or a scripted peer does not replace this
-evidence.
+### Result record
+
+One row is appended per run. Use passed, failed, not applicable on server, or
+environment unavailable. For failures, include the failing case and SQLSTATE or
+protocol stage. Redact connection secrets.
+
+| Date | Driver tree / Go | Server build / modes | Environment | Suite | Result |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | working tree after `fdf9dd7` / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG, A and B | `sslmode=verify-full` with server CA; `enable_thread_pool=on` (temporarily off for notifications); `wal_level=logical`; `ogadmin` | `TestLive*` (21 cases) | passed; thread-pool `TestLiveNotifications` skipped, notifications passed after restart with the thread pool off |
+| 2026-12-16 | `feat/compatibility-mode` tree / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG, A and B | `sslmode=require`; `appuser` | `TestLiveCompatibilityMode`, `TestLiveQuotedIdentifiers` | passed 2/2 in each database |
+| 2026-12-16 | `feat/compatibility-mode` tree / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG, A and B | `sslmode=require`; `ogadmin` | full `TestLive` (28 cases per database) | 27 passed, 1 skipped per database (`TestLiveNotifications`); `TestLiveTLS` skipped without CA |
+| 2026-12-17 | `bebe775` tree / Go 1.27.4 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG, A and B | `sslmode=require` with server CA (`OPENGAUSS_SSLROOTCERT`); `enable_thread_pool=on`; `wal_level=logical`; `ogadmin`; explicit `compatibilityMode` | full `TestLive` (28 cases per database) | 27 passed, 1 skipped per database (`TestLiveNotifications`, thread-pool LISTEN; `TestLiveTLS` passed) |
+| 2026-12-30 | working tree after `574c810` / Go 1.27.5 windows/amd64 | openGauss 7.0.0 build 2397a86f, PG, A, B, C and D | `sslmode=verify-full` with server CA; temporary `enable_thread_pool=off`; `wal_level=logical`; `ogadmin`; explicit `compatibilityMode`; temporary MD5 user via `OPENGAUSS_AUTH_DSN` | full `TestLive` (31 functions: 29 core + 2 opt-in) | 30 passed, 1 skipped per database (`TestLiveClientCertificate`, env unset); all core cases including `TestLiveNotifications` passed, and `TestLiveAuthenticationVariant` passed; server restored afterwards |
+| 2026-12-30 | working tree after `574c810` / Go 1.27.5 windows/amd64 | openGauss 7.0.0 build 2397a86f, `appdb` PG | temporary mTLS HBA user and client certificate; `sslmode=verify-full`; restored afterwards | `TestLiveClientCertificate`; `TestLiveAuthenticationVariant` for requests 11/5/13 | mTLS passed (client certificate accepted, missing certificate rejected); MD5-SHA256 (11), MD5 (5) and SM3 (13) variants passed live |
+| 2026-12-30 | working tree after `574c810` / Go 1.27.5 windows/amd64 | openGauss 7.0.0 build 2397a86f, `appdb` PG after restoring the original configuration | `enable_thread_pool=on`; `password_encryption_type=2`; `sslmode=verify-full`; `ogadmin` and `appuser` | full `TestLive` (31 functions) | `ogadmin`: 28 passed, 3 skipped (`TestLiveNotifications`, opt-in auth/mTLS); `appuser`: 27 passed, 4 skipped (adds `TestLiveLogicalDecoding`) |
+
+The latest run used `go test -run '^TestLive' -count=1 -timeout 8m -v .` with
+`OPENGAUSS_DSN` pointing at the five mode databases; passwords and the CA path
+are redacted here. `OPENGAUSS_AUTH_DSN` was set only for the temporary
+authentication-variant account, and `OPENGAUSS_MTLS_*` only for the separate
+client-certificate check.
+
+Record a result only for conditions actually observed on a real server. An
+offline suite, a cross-build or a scripted peer does not replace this evidence.
 
 ## 7. Clean up
 
@@ -272,9 +293,36 @@ docker rm -f opengauss-live
   quotes. `CopyIn` probes `sql_compatibility` only when a name needs quoting;
   `Listener` resolves auto mode once when its dedicated session opens.
   `TestLiveQuotedIdentifiers` covers a mixed-case table, a table name with an
-  embedded backtick, and a reserved column in PG, A and B mode.
+  embedded backtick, and a reserved column in PG, A, B, C and D modes.
 - **Cross-version**: repeat the run with a 6.0.x image or endpoint and keep the
   two reports separate.
+
+## Open coverage
+
+- **Server coverage:** 5.x/6.x builds, non-UTF8/SQL_ASCII server encodings and
+  primary/standby HA endpoints still need endpoints. The 2026-12-30 run covered
+  PG, A, B, C and D and single-node `target_session_attrs` role selection
+  (`TestLiveTargetSessionAttrs`).
+- **TLS:** mutual TLS is live-covered by `TestLiveClientCertificate` with a
+  temporary client certificate signed by the server CA and a temporary cert-HBA
+  user; the test is opt-in through `OPENGAUSS_MTLS_*`.
+- **Authentication:** MD5 (request 5), SHA256 (request 10), MD5-SHA256
+  (request 11) and SM3 (request 13) are live-covered on 7.0.0. Request 11
+  carries no iteration count, so the driver uses the server default
+  10000-iteration PBKDF2 derivation and its encoded iteration suffix; custom
+  per-role iteration counts and Lite's 2048-iteration variant remain untested.
+  GSSAPI still relies on a caller-provided `RegisterGSSProvider` (no shipped
+  Kerberos provider); Windows SSPI and Lite request 12 are unsupported.
+- **COPY and listener limits:** `COPY FROM FILE/PIPE`, very large COPY streams,
+  long listener outages and silent peer loss remain unmeasured. Thread-pool
+  mode rejects `LISTEN` with SQLSTATE 0A000; notifications passed live in all
+  five compatibility databases with the thread pool temporarily off.
+- **Out of scope:** the streaming replication protocol, fully encrypted
+  databases, the dolphin MySQL-wire listener and oGRAC are not implemented. See
+  [the feature matrix](feature-matrix.md#protocol-and-edition-research-f13).
+- **Known API limits:** `ColumnTypeNullable` stays unknown; `LastInsertId` is
+  unsupported; JSON/UUID and other unmapped values stay text; vectors use text
+  binding with no typed codec.
 
 Sources: [openGauss 7.0 container installation](https://docs.opengauss.org/zh/docs/7.0.0/installation_guide/installing_the_container_image.html)
 and [7.0.0-RC1 container guide](https://docs.opengauss.org/zh/docs/7.0.0-RC1/docs/InstallationGuide/%E5%AE%B9%E5%99%A8%E9%95%9C%E5%83%8F%E5%AE%89%E8%A3%85.html).

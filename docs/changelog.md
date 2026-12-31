@@ -4,7 +4,13 @@ Notable changes to `github.com/cocosip/go-opengauss`. Releases are git tags on
 the module root, so a consumer pins one with `go get
 github.com/cocosip/go-opengauss@<version>`.
 
-## Unreleased
+## v0.5.0 — 2026-12-31
+
+Released from the tree that passed the 31-function live suite on openGauss
+7.0.0 build 2397a86f in PG, A, B, C and D modes (the thread pool was
+temporarily disabled to cover notifications). This release exports
+`Config.Passfile` and `Config.SSLPassword`, corrects the MD5-SHA256 proof for
+authentication request 11, and broadens offline and opt-in live coverage.
 
 ### Added
 
@@ -47,6 +53,9 @@ github.com/cocosip/go-opengauss@<version>`.
   certificates and notifications with `enable_thread_pool=off`. The temporary
   HBA/GUC changes and users/certificates were removed and the original
   configuration was restored.
+- Removed the obsolete `docs/development-progress.md` tracker. Its live run
+  history and remaining coverage gaps now live in the
+  [live acceptance runbook](live-acceptance.md).
 
 ## v0.4.0 — 2026-12-22
 
@@ -129,7 +138,7 @@ documents every supported DSN parameter in the package and README.
 - Recorded that `$n` placeholders remain canonical in every compatibility mode.
   `compatibilityMode` does not select `?` or `:name`, the driver does not
   rewrite them, and the wire protocol stays fixed. See the README, driver
-  design, feature matrix and development tracker.
+  design, feature matrix and live acceptance runbook.
 - Documented every supported DSN parameter, including defaults, precedence,
   TLS values and runtime-parameter behavior, in the package documentation and
   README. `compatibility_mode` is documented as the only compatibility-mode
@@ -198,8 +207,8 @@ timestamp helpers and B-mode quoted identifiers.
   `EnableInfinityTs`, `FormatTimestamp` and `ParseTimestamp` cover infinity
   timestamp mapping and the server timestamp text format. The infinity
   mapping's decode/encode coverage was completed by a subprocess test in the
-  Unreleased section; `TestLiveHstore` (PG, A, B) and `TestLiveNullTime`
-  cover the live paths.
+  v0.5.0 release; `TestLiveHstore` (PG, A, B) and `TestLiveNullTime` cover the
+  live paths.
 - **TLS inline material.** `TestLiveTLS` now covers inline PEM root,
   certificate and key material plus an encrypted key unlocked by
   `sslpassword`, and rejects a wrong password.
@@ -220,8 +229,8 @@ timestamp helpers and B-mode quoted identifiers.
   `enable_thread_pool=on` (SQLSTATE 0A000), and the B-mode `"char"` check is
   skipped because B mode cannot name the internal type through double quotes.
   The run then disabled the thread pool, passed the notification cases,
-  restored the setting and recorded the PG, A and B runs over TLS in the live
-  acceptance tracker.
+  restored the setting and recorded the PG, A and B runs over TLS in the
+  [live acceptance record](live-acceptance.md).
 
 ## v0.1.3 — 2026-12-09
 
@@ -376,8 +385,8 @@ pass of the fifteen `TestLive` cases.
 ## v0.1.0 — 2026-12-01
 
 First release: pure-Go `database/sql` driver for openGauss with the native
-protocol (3.51), SHA256/MD5/SHA256/SM3/GSSAPI authentication, simple and
+protocol (3.51), SHA256/MD5/MD5-SHA256/SM3/GSSAPI authentication, simple and
 extended query protocols, prepared statements, multiple result sets, COPY in
 both directions, LISTEN/NOTIFY, TLS policies and vector helpers. Live
-acceptance covers openGauss 7.0.0 in the A and B compatibility modes; see
-`docs/development-progress.md`.
+acceptance covers openGauss 7.0.0 in the A and B compatibility modes; see the
+[live acceptance runbook](live-acceptance.md).
